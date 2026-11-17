@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import gc
 import math
+import random
 import time
 
 import numpy as np
@@ -64,11 +65,87 @@ def selection_score(y: np.ndarray, p_cancer: np.ndarray, source: np.ndarray, met
     raise ValueError(f"unknown train.select_metric {metric!r}")
 
 
-def make_scheduler(opt, epochs: int, warmup: int = 0):
-    """Stepped once per epoch: linear warm-up over `warmup` epochs, then cosine decay to zero."""
-    rest = max(epochs - warmup, 1)
+def make_scheduler(opt, epochs: int, warmup: int = 0, head_epochs: int = 0, head_lr: float | None = None):
+    """Stepped once per epoch: linear warm-up over `warmup` epochs, then cosine decay to zero.
+    With head_epochs (PanDerm track, DECISIONS.md section 24) the first head_epochs train only
+    the parameter groups marked `head`, at the constant rate head_lr; every other group's rate
+    is zero until then, and the warm-up and cosine run over the epochs that remain."""
+    rest = max(epochs - head_epochs - warmup, 1)
+
+    def body(e):
+        e -= head_epochs
+        if e < 0:
+            return 0.0
+        return (e + 1) / warmup if e < warmup else 0.5 * (1 + math.cos(math.pi * (e - warmup) / rest))
+
+    def head(g):
+        base = g["lr"]   # read now: the scheduler changes g["lr"] as it steps
+        return lambda e: head_lr / base if e < head_epochs else body(e)
+
     return torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda e: (e + 1) / warmup if e < warmup else 0.5 * (1 + math.cos(math.pi * (e - warmup) / rest)))
+        opt, [head(g) if g.get("head") and head_epochs else body for g in opt.param_groups])
+
+
+class WeightAverage:
+    """A running average of the network's weights (idea PF, DECISIONS.md section 24): every
+    `every` training steps avg <- avg + (1 - decay**every) * (weights - avg), so `decay` is the
+    per-step rate and about 1 / (1 - decay) steps carry most of the weight. Kept in CPU memory: a
+    second copy of PanDerm Large on the GPU would not fit in 8 GB. swap() exchanges the network's
+    weights with the average, in place; a second swap() puts them back."""
+
+    def __init__(self, model, decay: float, every: int = 1):
+        self.params = list(model.parameters())
+        self.avg = [p.detach().to("cpu", copy=True) for p in self.params]
+        pin = self.params[0].is_cuda
+        self.buf = [torch.empty_like(a, pin_memory=pin) for a in self.avg]
+        self.weight, self.every, self.steps = 1 - decay ** every, every, 0
+
+    @torch.no_grad()
+    def update(self):
+        self.steps += 1
+        if self.steps % self.every:
+            return
+        for b, p in zip(self.buf, self.params):
+            b.copy_(p, non_blocking=True)
+        if self.params[0].is_cuda:
+            torch.cuda.synchronize()
+        torch._foreach_lerp_(self.avg, self.buf, self.weight)
+
+    @torch.no_grad()
+    def swap(self):
+        for b, a, p in zip(self.buf, self.avg, self.params):
+            b.copy_(p)
+            p.copy_(a)
+            a.copy_(b)
+
+    def state_dict(self) -> dict:
+        return {"avg": self.avg, "steps": self.steps}
+
+    def load_state_dict(self, st: dict):
+        for a, s in zip(self.avg, st["avg"]):
+            a.copy_(s)
+        self.steps = st["steps"]
+
+
+def param_groups(model, lr: float, layer_decay: float | None = None) -> list[dict]:
+    """Parameter groups for AdamW. The linear head is its own group, marked `head`. With
+    layer_decay (PanDerm's ViT only) each transformer block's rate is the one above it times
+    layer_decay: the final norm trains at lr, block 11 at lr * decay, ..., the patch embedding
+    and class token at lr * decay^13, so the early, general features move least."""
+    groups = [{"params": list(model.head.parameters()), "lr": lr, "head": True}]
+    if not layer_decay:
+        return groups + [{"params": [p for p in model.backbone.parameters() if p.requires_grad], "lr": lr}]
+    from .models import PanDermBase
+    if not isinstance(model.backbone, PanDermBase):
+        raise ValueError("train.layer_decay is set up for PanDerm's ViTs only")
+    depth = len(model.backbone.net.blocks)
+    by_layer: dict[int, list] = {}
+    for name, p in model.backbone.net.named_parameters():
+        if not p.requires_grad:
+            continue
+        layer = int(name.split(".")[1]) + 1 if name.startswith("blocks.") else depth + 1 if name.startswith("norm.") else 0
+        by_layer.setdefault(layer, []).append(p)
+    return groups + [{"params": ps, "lr": lr * layer_decay ** (depth + 1 - layer)} for layer, ps in sorted(by_layer.items())]
 
 
 def train(cfg: dict) -> dict:
@@ -112,13 +189,34 @@ def train(cfg: dict) -> dict:
     val_loader = runs.make_loader(val_df, cfg, train=False)
     criterion = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=dev),
                                     label_smoothing=float(t["label_smoothing"]))
-    opt = torch.optim.AdamW(model.parameters(), lr=t["lr"], weight_decay=t["weight_decay"])
-    sched = make_scheduler(opt, t["epochs"], t["warmup_epochs"])
+    opt = torch.optim.AdamW(param_groups(model, t["lr"], t.get("layer_decay")), lr=t["lr"],
+                            weight_decay=t["weight_decay"])
+    sched = make_scheduler(opt, t["epochs"], t["warmup_epochs"], t.get("head_epochs", 0), t.get("head_lr"))
     use_amp = t["amp"] and dev.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    ema = WeightAverage(model, t["ema_decay"], t.get("ema_every", 1)) if t.get("ema_decay") else None
 
-    history, best, stale = [], {"val_auc": -math.inf}, 0
-    for ep in range(t["epochs"]):
+    history, best, stale, start = [], {"val_auc": -math.inf}, 0, 0
+    resume = rdir / "last.pt"   # written after every epoch, so a stopped run continues where it was
+    if resume.exists():
+        st = torch.load(resume, map_location="cpu", weights_only=False)   # RNG states must stay on the CPU
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        scaler.load_state_dict(st["scaler"])
+        tr_loader.generator.set_state(st["loader_rng"])
+        torch.set_rng_state(st["torch_rng"])
+        if torch.cuda.is_available() and st.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state_all(st["cuda_rng"])
+        np.random.set_state(st["np_rng"])
+        random.setstate(st["py_rng"])
+        if ema is not None:
+            ema.load_state_dict(st["ema"])
+        history, best, stale, start = st["history"], st["best"], st["stale"], st["epoch"] + 1
+        print(f"[{cfg['name']} s{cfg['seed']}] resumed after epoch {st['epoch']}", flush=True)
+    for ep in range(start, t["epochs"]):
+        if t["patience"] and stale >= t["patience"]:
+            break
         t0 = time.time()
         model.train()
         tot, n = 0.0, 0
@@ -130,11 +228,15 @@ def train(cfg: dict) -> dict:
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
+            if ema is not None:
+                ema.update()
             tot += loss.item() * len(y)
             n += len(y)
-        lr = opt.param_groups[0]["lr"]
+        lr = opt.param_groups[-1]["lr"]   # the top of the backbone (the head's is the same after head_epochs)
         sched.step()
         model.eval()
+        if ema is not None:   # validate, select and keep the averaged weights
+            ema.swap()
         val_auc = selection_score(val_loader.dataset.labels, runs.infer(model, val_loader)[:, 1],
                                   val_source, select_metric)
         rec = {"epoch": ep, "lr": lr, "loss": tot / max(n, 1), "val_auc": val_auc,
@@ -150,6 +252,17 @@ def train(cfg: dict) -> dict:
             stale = 0
         else:
             stale += 1
+        if ema is not None:
+            ema.swap()        # back to the trained weights, which training continues from
+        tmp = rdir / "last.pt.tmp"
+        torch.save({"epoch": ep, "model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "scaler": scaler.state_dict(), "loader_rng": tr_loader.generator.get_state(),
+                    "torch_rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                    "np_rng": np.random.get_state(), "py_rng": random.getstate(),
+                    "history": history, "best": best, "stale": stale,
+                    "ema": ema.state_dict() if ema is not None else None}, tmp)
+        tmp.replace(resume)
         if t["patience"] and stale >= t["patience"]:
             break
     if not (rdir / "best.pt").exists():
@@ -157,6 +270,7 @@ def train(cfg: dict) -> dict:
     runs.write_json({"best": best, "select_metric": select_metric, "epochs_run": len(history), "n_train": len(train_df), "n_val": len(val_df),
                      "n_params": n_params, "class_counts": dict(zip(classes, counts.tolist())),
                      "loss_weights": dict(zip(classes, weights.tolist()))}, rdir / "summary.json")
+    resume.unlink(missing_ok=True)   # finished: the resume state is no longer needed (several GB for PanDerm)
 
     # Shut down the training loaders' worker processes before predicting (15 GB machine).
     del tr_loader, val_loader

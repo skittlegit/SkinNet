@@ -29,7 +29,7 @@ Rules for each idea are written in [DECISIONS.md](../DECISIONS.md) before it is 
 | K | ISIC 2019 dermoscopy images added (5,000-image subsample) | 15 Nov | Discarded: loss on MIDAS, flat at home |
 | R | MILK10k drawn twice as often | 15 Nov | Discarded: loss at home, flat on MIDAS |
 | S | Asan and Hallym clinical photos added (Korea; 5,000-photo subsample of 99 px thumbnails) | 16 Nov | Discarded: gain at home, loss on MIDAS |
-| – | PanDerm reference: a skin-pretrained ViT-B/16 on checkpoint 4's data | 15 Nov | Running, as a reference comparison only (never a checkpoint) |
+| – | PanDerm reference: a skin-pretrained ViT-B/16 on checkpoint 4's data | 16 Nov | Reference (never a checkpoint): ahead of checkpoint 4 at home and on MIDAS test, level on DDI |
 
 Letters were given when an idea was first listed, not when it was run, which is why I comes after O and K is last.
 
@@ -206,7 +206,21 @@ Letters were given when an idea was first listed, not when it was run, which is 
 ### PanDerm reference
 
 - **What:** PanDerm's ViT-B/16 (Nature Medicine 2025; pretrained on about 2.1 million skin images), trained on checkpoint 4's data at learning rate 5e-5 for 20 epochs. A reference like idea P, never a checkpoint.
-- **Status:** running (15 Nov), specified in DECISIONS.md, section 23. Its pretraining data includes unnamed educational photo collections, so its score on our `test` split may be inflated; MIDAS, DDI and DermaCon-IN are much less exposed.
+- **Result (16 Nov):** against checkpoint 4, within-source AUC on `test` 0.907 → 0.971 and MIDAS test 0.750 → 0.811, both supported gains; MIDAS validation 0.818 → 0.835 and DermaCon-IN 0.818 → 0.880, not supported; DDI 0.650 → 0.650, level. Against the ImageNet ResNet-18: level at home, +0.06 to +0.07 on MIDAS, supported.
+- **Outcome:** a measurement, recorded in DECISIONS.md, section 23. Skin pretraining helps on MIDAS where ImageNet's did not, and does nothing for DDI.
+- **Caution:** its pretraining data includes unnamed educational photo collections, so its score on our `test` split may be inflated; MIDAS, DDI and DermaCon-IN are much less exposed.
+### PanDerm track (from 17 Nov)
+
+The team made PanDerm a second track beside the from-scratch one (DECISIONS.md, section 24): both are kept, and one is picked at the end. Its ideas are judged by the same rule against `panderm-base`.
+
+| Idea | What | Status |
+| --- | --- | --- |
+| PA | Gentler fine-tuning: head alone for 3 epochs, then a learning rate that shrinks towards the early layers | Passed step 1; on the test sets MIDAS test 0.811 → 0.848 (supported), DDI level, `test` −0.002 (not supported): a narrow miss. Its recipe is the one PC (PanDerm checkpoint 1) is built on |
+| PB | 384 px input | Deferred (17 Nov): does not fit the 8 GB GPU at PA's batch size; about 13 hours at half the batch |
+| PC | PanDerm Large (ViT-L/16, the paper's network) on PA's recipe | **PanDerm checkpoint 1** (17 Nov): higher on every set but DermaCon-IN; DDI 0.650 → 0.686, the first supported DDI gain |
+| PF | PanDerm checkpoint 1's recipe, validated and kept as a running average of its weights | Running (18 Nov) |
+| PE | PanDerm checkpoint 1's recipe with stochastic depth (drop path 0.2), as in PanDerm's own fine-tuning | Discarded at step 1 (18 Nov): `val` within-source AUC 0.983 → 0.980, MIDAS validation 0.856 → 0.869, neither supported |
+| PD | PA's recipe with colour augmentation aimed at skin tone and lighting | Discarded at step 1 (17 Nov): flat at home, MIDAS validation 0.842 → 0.835 |
 
 ## Keeping this file up to date
 

@@ -351,6 +351,64 @@ def test_resnet18_reference_model_for_idea_p():
         runs.build_model(cfg)
 
 
+def test_colour_augmentation_is_optional_and_changes_colour():
+    from skincancer.data.dataset import train_transform
+    assert len(train_transform(64, colour=True).transforms) == len(train_transform(64).transforms) + 3
+    img = np.full((80, 80, 3), (180, 130, 110), np.uint8)
+    out = train_transform(64, colour=True)(image=img)["image"]
+    assert out.shape == (3, 64, 64) and torch.isfinite(out).all()
+
+
+def test_weight_average():
+    from skincancer.train import WeightAverage
+    m = torch.nn.Linear(3, 2)
+    w0 = [p.detach().clone() for p in m.parameters()]
+    ema = WeightAverage(m, decay=0.9, every=2)
+    with torch.no_grad():
+        for p in m.parameters():
+            p.add_(1.0)
+    ema.update()
+    assert all(torch.equal(a, w) for a, w in zip(ema.avg, w0))            # step 1 of 2: not yet
+    ema.update()
+    for a, w in zip(ema.avg, w0):
+        assert torch.allclose(a, w + (1 - 0.9 ** 2))                       # moved 19% of the way
+    ema.swap()
+    assert all(torch.allclose(p, w + 0.19) for p, w in zip(m.parameters(), w0))
+    ema.swap()
+    assert all(torch.allclose(p, w + 1) for p, w in zip(m.parameters(), w0))   # trained weights back
+    again = WeightAverage(m, decay=0.9, every=2)
+    again.load_state_dict(ema.state_dict())
+    assert again.steps == 2 and all(torch.equal(a, b) for a, b in zip(again.avg, ema.avg))
+
+
+def test_layer_decay_and_head_only_epochs():
+    from skincancer import runs
+    from skincancer.train import make_scheduler, param_groups
+    cfg = load_config("configs/skinnet.yaml")
+    with pytest.raises(ValueError):
+        param_groups(runs.build_model(cfg), 1e-4, 0.75)                 # layer decay: PanDerm's ViT only
+    plain = param_groups(runs.build_model(cfg), 1e-3)
+    assert len(plain) == 2 and plain[0]["head"] and plain[1]["lr"] == 1e-3
+    cfg["model"].update(arch="panderm_base", weights="panderm")
+    m = runs.build_model(cfg, init_weights=False)
+    groups = param_groups(m, 1e-4, 0.75)
+    assert len(groups) == 15                                           # head, embedding, 12 blocks, final norm
+    assert groups[0]["head"] and groups[-1]["lr"] == pytest.approx(1e-4)
+    assert groups[1]["lr"] == pytest.approx(1e-4 * 0.75 ** 13) and groups[2]["lr"] == pytest.approx(1e-4 * 0.75 ** 12)
+    n = sum(p.numel() for g in groups for p in g["params"])
+    assert n == sum(p.numel() for p in m.parameters() if p.requires_grad)   # every trained parameter, once
+    opt = torch.optim.AdamW(groups, lr=1e-4)
+    sched = make_scheduler(opt, epochs=7, warmup=2, head_epochs=3, head_lr=1e-3)
+    seen = []
+    for _ in range(7):
+        seen.append((opt.param_groups[0]["lr"], opt.param_groups[-1]["lr"]))
+        opt.step()
+        sched.step()
+    assert seen[:3] == [pytest.approx((1e-3, 0.0))] * 3                # head alone first
+    assert seen[3] == pytest.approx((5e-5, 5e-5)) and seen[4] == pytest.approx((1e-4, 1e-4))
+    assert seen[5][1] == pytest.approx(1e-4) and 0 < seen[6][1] < 1e-4   # then the cosine, as without head epochs
+
+
 def test_panderm_reference_model_builds_and_loads_its_weights():
     from pathlib import Path
     from skincancer import runs
@@ -361,7 +419,18 @@ def test_panderm_reference_model_builds_and_loads_its_weights():
     assert isinstance(m.backbone, PanDermBase) and m.dim == 768
     assert not m.backbone.net.pos_embed.requires_grad                  # fixed sin-cos, as in PanDerm
     assert m(torch.randn(2, 3, 224, 224)).shape == (2, 2)
+    cfg["model"]["arch"] = "panderm_large"                              # the paper's ViT-L/16
+    big = runs.build_model(cfg, init_weights=False)
+    assert big.dim == 1024 and len(big.backbone.net.blocks) == 24
+    cfg["model"].update(arch="panderm_base", drop_path=0.2)             # stochastic depth, idea PE
+    dp = runs.build_model(cfg, init_weights=False)
+    assert dp.backbone.net.blocks[-1].drop_path1.drop_prob == pytest.approx(0.2)
+    del cfg["model"]["drop_path"]
+    cfg["data"]["img_size"] = 96                                        # another input size: a 6 x 6 grid
+    m96 = runs.build_model(cfg, init_weights=False)
+    assert m96.backbone.net.pos_embed.shape == (1, 37, 768) and m96(torch.randn(1, 3, 96, 96)).shape == (1, 2)
     if Path(PANDERM_BASE_WEIGHTS).exists():                             # weights are local, not in git
+        assert PanDermBase(pretrained=True, img_size=96).net.pos_embed.shape == (1, 37, 768)
         sd = torch.load(PANDERM_BASE_WEIGHTS, map_location="cpu", weights_only=True)
         loaded = PanDermBase(pretrained=True).net.state_dict()
         assert all(torch.equal(loaded[k], v) for k, v in sd.items())

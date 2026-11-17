@@ -606,3 +606,139 @@ Written before the run. The team asked to check PanDerm (Yan et al., Nature Medi
 **What PanDerm was trained on, and the risk to our scores.** Its pretraining (paper, Methods) used 11 sources: in-house total-body photography, dermoscopy and clinical photos from Australian and New Zealand clinics; two in-house collections of educational clinical photos (Edu1, Edu2, about 149,000) whose sources are not named; 352,000 ISIC 2024 tiles; and pathology slides. None of our evaluation sets (DDI, MIDAS, DermaCon-IN) is named among them. The unnamed educational collections could include atlas photos, and Fitzpatrick17k, part of our `test` split, was built from online atlases. So a gain on `test` may partly be images PanDerm has seen; a gain on MIDAS, DDI or DermaCon-IN is much less exposed. The paper does not state that its evaluation sets were excluded from pretraining.
 
 **What is trained** (`configs/panderm-base.yaml`): checkpoint 4's data and sampling (MILK10k included, balanced drawing, test-time flips, three seeds and their average), every layer trained. Changed for a pretrained ViT: learning rate 5e-5 (AdamW, weight decay 0.05), 20 epochs with 2 of warm-up, the class token after the final norm feeding the same dropout and linear head. Scored once on every set and compared with checkpoint 4 and with the ImageNet ResNet-18 at 1e-4 (section 19).
+
+**Outcome of the PanDerm reference (16 Nov 2026).** Three seeds, test-time flips and the seed average, scored once on every set (ledger, 16 Nov). The run was paused by the team on 15 Nov after the first seed; the other two trained from their starts on 16 Nov; nothing else differs. Against checkpoint 4:
+
+| Set | Score | Checkpoint 4 | PanDerm | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `val` | AUC | 0.900 | 0.964 | +0.065 [+0.051, +0.079] | yes, a gain |
+| `val` | Within-source AUC | 0.905 | 0.967 | +0.062 [+0.045, +0.080] | yes, a gain |
+| `midas_val` | AUC | 0.818 | 0.835 | +0.016 [−0.030, +0.060] | no |
+| `test` | AUC | 0.903 | 0.968 | +0.065 [+0.051, +0.079] | yes, a gain |
+| `test` | Within-source AUC | 0.907 | 0.971 | +0.064 [+0.047, +0.083] | yes, a gain |
+| `midas_test` | AUC | 0.750 | 0.811 | +0.061 [+0.004, +0.113] | yes, a gain |
+| DDI | AUC | 0.650 | 0.650 | −0.000 [−0.045, +0.042] | no |
+| DermaCon-IN (65 photos) | AUC | 0.818 | 0.880 | +0.062 [−0.009, +0.154] | no |
+
+Against the ImageNet ResNet-18 at learning rate 1e-4 (section 19):
+
+| Set | Score | ImageNet ResNet-18 (lr 1e-4) | PanDerm | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `val` | Within-source AUC | 0.961 | 0.967 | +0.006 [−0.002, +0.014] | no |
+| `midas_val` | AUC | 0.778 | 0.835 | +0.057 [+0.017, +0.098] | yes, a gain |
+| `test` | Within-source AUC | 0.964 | 0.971 | +0.007 [+0.000, +0.015] | yes, a gain |
+| `midas_test` | AUC | 0.737 | 0.811 | +0.074 [+0.033, +0.113] | yes, a gain |
+| DDI | AUC | 0.631 | 0.650 | +0.019 [−0.018, +0.055] | no |
+| DermaCon-IN (65 photos) | AUC | 0.804 | 0.880 | +0.076 [−0.087, +0.281] | no |
+
+- The reading: PanDerm is the first pretrained network to be ahead of checkpoint 4 outside as well as at home: MIDAS test +0.061, supported, though the interval nearly reaches zero and MIDAS validation's gain (+0.016) is not supported. On DDI it is exactly level with checkpoint 4 (0.650): two million skin images in pretraining did nothing for the set with the darkest skin. Against the ImageNet ResNet-18 it is level at home and clearly better on MIDAS, so what skin pretraining adds over ImageNet is outside performance on clinic photos. The home gain (+0.06) is the one most exposed to PanDerm having seen atlas photos in pretraining (DECISIONS.md, section 23); MIDAS and DDI are not named among its data.
+- It stays a reference. The from-scratch rule and the licence (CC BY-NC-ND, non-commercial, no redistribution) both rule it out as a checkpoint. What it measures: the from-scratch rule now has a cost outside, about 0.06 on MIDAS test, and none on DDI. Whether to change the rule is the team's decision.
+
+## 24. Two tracks: from scratch and PanDerm (17 Nov 2026)
+
+**Decided by the team (17 Nov), after the PanDerm reference:**
+
+- PanDerm becomes a second track that can produce a final model, beside the from-scratch one. Nothing of the from-scratch track is removed: checkpoint 4, its configs, runs and documents stay, so that either can be picked at the end.
+- The licence (CC BY-NC-ND 4.0: non-commercial, no redistribution) is accepted. The weights and every network fine-tuned from them stay local and out of git.
+- A downloaded network scored as it comes is not our work. The PanDerm track must carry work of our own: how it is fine-tuned, what it is trained on, and what is measured. Its weak point, DDI (0.650, level with checkpoint 4), is the first target.
+- I am to choose and run the experiments without stopping to ask, and report each result.
+
+**How the PanDerm track is judged.** The same rule as section 19, with `panderm-base` (section 23) as the track's starting point in place of checkpoint 4. Step 1 on validation only: higher on both `midas_val` (AUC) and `val` (within-source AUC), neither lower by a supported amount. Then scored once on the test sets: a new PanDerm checkpoint if higher on `test`, `midas_test` and DDI, at least one by a supported amount, none lower by a supported amount (DermaCon-IN only must not be lower by a supported amount). Narrow misses go to the team. There is no DDI validation set, so no idea is ever chosen by its DDI score: DDI is read once per idea that passes step 1. `EXP=panderm-<letter> REF=panderm-base bash scripts/run_idea.sh <letter>` runs step 1.
+
+**Ideas, in order** (PanDerm-track letters are separate from the from-scratch ones):
+
+- **PA, gentler fine-tuning** (`configs/panderm-a.yaml`, running). `panderm-base` trained every layer at 5e-5 from the first step, with a new random head; the first steps can damage the pretrained features that carry over to unseen clinics (Kumar et al. 2022). PA trains the head alone for 3 epochs (1e-3), then every layer for 20 with a rate that shrinks by 0.75 per block towards the input (1e-4 at the top, 2.4e-6 at the patch embedding). New options `train.head_epochs`, `train.head_lr`, `train.layer_decay`. Expectation: level at home, a small gain on MIDAS; DDI uncertain.
+- **PB, a larger input** (384 px): MIDAS and DDI photos are clinic photos where the lesion is a small part of the frame. (Corrected 17 Nov: this line first said a larger input had raised SkinNet's outside scores. It had not: ideas E and F at 320 px were discarded in the third round.) Needs the position embedding recomputed for the new grid. Built on PA's recipe if PA passes, else on `panderm-base`'s.
+- **PC, PanDerm Large**: the paper's main network (ViT-L), if it fits in 8 GB at batch 16 with mixed precision.
+- **PD, ideas that failed from scratch but may not on a pretrained network**: the Asan thumbnails (section 22) are not among them, their fault being blur; stronger colour augmentation aimed at skin tone is, and is the one most directed at DDI.
+
+**Outcome of idea PA (17 Nov 2026): passed step 1; on the test sets a narrow miss, put to the team.** Three seeds, test-time flips and the seed average; scored once on every test set (ledger, 17 Nov). Against `panderm-base`:
+
+| Set | Score | PanDerm base | Idea PA | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `val` | Within-source AUC | 0.967 | 0.975 | +0.007 [+0.000, +0.015] | yes, a gain |
+| `midas_val` | AUC | 0.835 | 0.842 | +0.007 [−0.018, +0.034] | no |
+| `test` | AUC | 0.968 | 0.967 | −0.001 [−0.007, +0.005] | no |
+| `test` | Within-source AUC | 0.971 | 0.970 | −0.002 [−0.008, +0.004] | no |
+| `midas_test` | AUC | 0.811 | 0.848 | +0.037 [+0.008, +0.067] | yes, a gain |
+| DDI | AUC | 0.650 | 0.650 | +0.001 [−0.024, +0.026] | no |
+| DermaCon-IN (65 photos) | AUC | 0.880 | 0.933 | +0.053 [+0.000, +0.122] | no |
+
+- Step 1 passed: higher on both validation sets. On the test sets the rule asks for higher on `test`, `midas_test` and DDI. MIDAS test is higher by a supported amount; DDI is higher by 0.001, which is nothing; `test` is lower by 0.002, not supported. So the rule is missed by 0.002 on a set where both networks are at 0.97, and that is the team's to settle. My recommendation: adopt PA as the PanDerm track's starting point, since the only supported difference on any test set is a gain outside.
+- Against checkpoint 4 (from scratch): `test` within-source AUC +0.062, MIDAS test 0.750 → 0.848 (+0.098), DermaCon-IN 0.818 → 0.933 (+0.114), all supported; DDI 0.650 → 0.650, level.
+- DDI did not move. Gentler fine-tuning helped where PanDerm already helped (MIDAS), not where it did not. Three networks and five recipes now sit at 0.63 to 0.65 on DDI, which points at the training data rather than at how the network is trained.
+- Until the team answers, later PanDerm ideas use PA's recipe and are compared with both `panderm-base` and `panderm-a`, so that neither answer makes a run useless.
+
+**Order changed (17 Nov): PD runs before PB and PC.** After PA, DDI is the one set no recipe has moved, and PD is the idea aimed at it. It also costs 3.5 hours where PB costs about 10 (three times the image tokens), and a larger input did not help from scratch (ideas E and F). **PD** (`configs/panderm-d.yaml`): PA's recipe with `data.colour_aug`: in training, each photo is also made darker or lighter by a gamma curve (0.7 to 1.7, half the time), its saturation and hue varied a little, and each colour channel shifted. Until now the only colour change in training was brightness and contrast. Written before the run. Expectation: level at home and on MIDAS; a small gain on DDI if its difficulty is partly skin tone and lighting, none if it is the rare diagnoses, which is the likelier half. Compared at step 1 with `panderm-a` and `panderm-base`.
+
+**Outcome of idea PD, step 1 (17 Nov 2026): failed, discarded.** Against `panderm-a`:
+
+| Set | Score | Idea PA | Idea PD | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `midas_val` | AUC | 0.842 | 0.835 | −0.007 [−0.032, +0.018] | no |
+| `val` | AUC | 0.972 | 0.972 | +0.000 [−0.004, +0.005] | no |
+| `val` | Within-source AUC | 0.975 | 0.976 | +0.002 [−0.003, +0.007] | no |
+
+- Flat at home and lower on `midas_val`, so not higher on both: step 1 fails, and PD was not scored on any test set. Against `panderm-base` it is ahead at home by a supported amount and level on `midas_val` (+0.000), which is PA's gain and nothing of its own. Its config and runs are deleted; `data.colour_aug` stays in the code.
+- **A check made after it, on validation only:** AUC on `val` by Fitzpatrick skin type (the labels come with Fitzpatrick17k and PAD-UFES-20; 133 photos have none):
+
+| Model | Types I–III (1,801 photos, 377 cancers) | Type IV (419, 46) | Types V–VI (342, 35) |
+| --- | --- | --- | --- |
+| Checkpoint 4 | 0.901 | 0.888 | 0.895 |
+| PanDerm base | 0.965 | 0.952 | 0.963 |
+| Idea PA | 0.969 | 0.976 | 0.988 |
+| Idea PD | 0.971 | 0.970 | 0.982 |
+
+- No model here is worse on types V–VI than on I–III at home, and PD is not better than PA on V–VI (difference −0.006 [−0.018, +0.002]). With 35 cancers the V–VI figures are rough, but they do not show a skin-tone gap. So DDI's low score is not explained by dark skin alone: at home, dark-skin photos are scored as well as light ones. What differs in DDI is the rest: a hospital not in training, clinic photos, and its mix of diagnoses. That is why colour augmentation had nothing to fix, and it moves the weight of the remaining ideas towards data and away from recipes.
+
+**PB deferred, PC started (17 Nov 2026).**
+
+- **PB (384 px) is not run on this machine.** Measured before any training: at batch 32 it needs 8.6 GB on the 8 GB GPU and takes 3.2 seconds a step, about 30 minutes an epoch. At batch 16 it would be about 13 hours for three seeds and no longer PA's recipe. With ideas E and F (320 px, from scratch) discarded, that is too much for its chance. The code for another input size stays (`data.img_size` resamples PanDerm's position embedding; tested); the config is removed.
+- **PC, PanDerm Large** (`configs/panderm-c.yaml`), written before the run. The paper's network is the ViT-L/16; `PanDerm_Base` is the smaller one released later. Its published file is the whole pretraining checkpoint; only the encoder is kept (`data/weights/panderm_large.pth`, same licence, not in git) and it fits timm's BEiT ViT-L/16 key for key. PA's recipe unchanged except the layer decay, 0.86 over 24 blocks in place of 0.75 over 12, which gives the same range of learning rates. Gradient checkpointing (`model.grad_checkpointing`) brings batch 32 from 11.8 GB to 6.3 GB at the same numbers; about 10 minutes an epoch, so about 11 hours for three seeds. Compared at step 1 with `panderm-a` and `panderm-base`. Expectation: a small gain at home and on MIDAS; for DDI the check by skin type above gives no reason to expect a change.
+
+**PC sped up after its first seed (17 Nov 2026, at the team's request).** Every PanDerm seed so far (PA's three, PC's first) picked its best epoch at epoch 6, and no epoch after 10 came within 0.006 of it. So seeds 1 and 2 of PC stop 4 epochs after their best (`train.patience: 4`): 11 epochs in place of 23, about 1.9 hours a seed in place of 3.8. The learning-rate schedule is unchanged (still planned over 23 epochs), so the network a seed keeps is the same as without stopping unless an epoch after the stop would have beaten it, which none of the four seeds shows. Seed 0 ran all 23 epochs; with patience 4 it would have kept the same network.
+
+**For later PanDerm ideas, not this one:** during the head-only epochs the whole backbone is still run backwards, only to be updated at rate zero. Freezing it then would make those epochs about three times faster, but it also changes the optimiser's state at the start of full training, so it is a change of recipe and is kept out of PC, whose seeds must match.
+
+**Outcome of idea PC (17 Nov 2026): passed; PanDerm checkpoint 1.** Three seeds (seed 0 all 23 epochs, seeds 1 and 2 stopped at epochs 9 and 8 by the patience above), test-time flips and the seed average; scored once on every test set (ledger, 17 Nov):
+
+| Set | Score | PanDerm base | Idea PA | PanDerm Large (PC) | PC − base [95% interval] | PC − PA [95% interval] |
+| --- | --- | --- | --- | --- | --- | --- |
+| `val` | Within-source AUC | 0.967 | 0.975 | **0.983** | +0.016 [+0.008, +0.025] | +0.009 [+0.003, +0.015] |
+| `midas_val` | AUC | 0.835 | 0.842 | 0.856 | +0.022 [−0.007, +0.052] | +0.014 [−0.014, +0.045] |
+| `test` | AUC | 0.968 | 0.967 | **0.977** | +0.010 [+0.003, +0.016] | +0.011 [+0.003, +0.018] |
+| `test` | Within-source AUC | 0.971 | 0.970 | **0.982** | +0.010 [+0.004, +0.018] | +0.012 [+0.006, +0.020] |
+| `midas_test` | AUC | 0.811 | 0.848 | **0.874** | +0.063 [+0.032, +0.097] | +0.026 [−0.003, +0.057] |
+| DDI | AUC | 0.650 | 0.650 | **0.686** | +0.036 [+0.007, +0.064] | +0.035 [+0.011, +0.059] |
+| DermaCon-IN (65 photos) | AUC | 0.880 | 0.933 | 0.850 | −0.030 [−0.164, +0.062] | −0.082 [−0.220, +0.012] |
+
+- Against `panderm-base`, the track's reference: higher on `test`, `midas_test` and DDI, all three by a supported amount; DermaCon-IN lower by 0.030, not supported. The rule passes outright. It passes against PA as well (`test` and DDI supported gains, `midas_test` higher but not supported, DermaCon-IN not lower by a supported amount), so the open question on PA no longer matters: PC is built on PA's recipe and beats both.
+- **DDI moved for the first time.** 0.650 → 0.686, a supported gain over both earlier PanDerm runs. Every network and recipe before it sat at 0.63 to 0.65. The larger network learned more from the same pretraining, and that reached the hospital none of our models has seen. Against checkpoint 4 the DDI gain (+0.036) is not supported, as the from-scratch model's DDI score is noisier against this one.
+- **DermaCon-IN is the one to watch.** 0.933 with PA, 0.850 with PC: −0.082, not supported (65 photos, 19 cancers, interval −0.220 to +0.012). The rule lets it through; it is reported, not hidden.
+- **Against checkpoint 4**, the from-scratch track's best:
+
+| Set | Score | Checkpoint 4 (from scratch) | PanDerm checkpoint 1 | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `test` | Within-source AUC | 0.907 | 0.982 | +0.074 [+0.056, +0.096] | yes |
+| `midas_test` | AUC | 0.750 | 0.874 | +0.124 [+0.074, +0.174] | yes |
+| DDI | AUC | 0.650 | 0.686 | +0.036 [−0.010, +0.081] | no |
+| DermaCon-IN (65 photos) | AUC | 0.818 | 0.850 | +0.032 [−0.123, +0.181] | no |
+
+- `panderm-c` is PanDerm checkpoint 1. The run keeps its name (the ledger records it under `panderm-c`); its weights are copied to `checkpoints/panderm-1/` (local, git-ignored; 3.4 GB; licence as section 23) and the code is tagged `panderm-checkpoint-1`. Later PanDerm ideas are judged against it. The from-scratch track stays at checkpoint 4.
+
+**Idea PE: stochastic depth (17 Nov 2026).** Written before the run. Every PanDerm seed peaks at epoch 6, three epochs into full training, and gets worse after: the network fits the training images quickly. PanDerm's own fine-tuning script (its repository, `classification/script/finetune_train.sh`) regularises with drop path 0.2, mixup and cutmix; ours uses none of them. PE adds only drop path 0.2 (`model.drop_path`; each block skipped at random in training, at a rate rising linearly to 0.2 at the last block), to PanDerm checkpoint 1's recipe, everything else the same (`configs/panderm-e.yaml`). Mixup and cutmix are left for later: they change the loss, and one change at a time. Judged by section 24's rule against `panderm-c`. Expectation: a later, higher peak at home; outside, a small gain if the early peak was overfitting to our training sources.
+
+**Training can now be paused without losing a seed (18 Nov 2026).** The team paused PE twice, and each time the seed in progress started again from its first epoch. Training now writes its whole state after every epoch (`runs/<name>/s<seed>/last.pt`: network, optimiser, schedule, early-stopping count and random-number states) and a restarted seed continues after the last finished epoch; the file is deleted when the seed ends. For PanDerm Large it is about 3.6 GB, rewritten every 10 minutes. Found while testing it: training is not repeatable bit for bit even without a pause, because the augmentation library (albumentations 2) draws from its own unseeded generator, so two runs with one seed differ from the first epoch. That was already true of every run here; the seed average and the paired comparison are what make results comparable, not identical seeds.
+
+**Outcome of idea PE, step 1 (18 Nov 2026): failed, discarded.** Three seeds; the seeds peaked at epochs 4, 4 and 3 (PanDerm checkpoint 1's at 6, 5 and 4), so stochastic depth made the peak earlier, not later as expected. Against `panderm-c`, after test-time flips and the seed average:
+
+| Set | Score | PanDerm checkpoint 1 | Idea PE | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `midas_val` | AUC | 0.856 | 0.869 | +0.013 [−0.007, +0.032] | no |
+| `val` | AUC | 0.979 | 0.976 | −0.003 [−0.007, +0.002] | no |
+| `val` | Within-source AUC | 0.983 | 0.980 | −0.003 [−0.006, +0.001] | no |
+
+- Lower at home, so not higher on both validation sets: step 1 fails, and PE was not scored on any test set. As with PD, a step 1 failure is discarded, not a narrow miss. Against `panderm-a` it is higher on `midas_val` by a supported amount (+0.027), which is mostly PC's gain. Its config and runs are deleted; `model.drop_path` stays in the code.
+- The same trade as ideas I and O on the from-scratch track: a little lost at home for a little gained on MIDAS, neither supported.
+
+**Idea PF: an average of the weights (18 Nov 2026).** Written before the run. Every PanDerm seed peaks one to three epochs into full training and declines after, and PE shows that regularising each step does not move that peak. PF keeps PanDerm checkpoint 1's recipe and changes only which weights are validated, selected and kept: a running average of the weights along the way (`train.ema_decay` 0.999 per step, so about the last 1,000 steps, two epochs, carry most of the weight), not the weights at the end of one epoch. Averaging weights along a training run is a standard way to land in a flatter region that holds up better on unseen hospitals (SWAD, Cha et al., NeurIPS 2021, built for exactly that; an exponential average is its simplest form). The average is kept in CPU memory and updated every 4 steps (`train.ema_every`; measured: 0.17 s an update, about 4% more time): a second copy of PanDerm Large on the GPU needs 8.2 GB of the 8 GB. Early stopping follows the average's validation score; everything else is unchanged (`configs/panderm-f.yaml`). Judged by section 24's rule against `panderm-c`. Expectation: a later, slightly higher peak at home; on DDI and MIDAS, if anything, a small gain.

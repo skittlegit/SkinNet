@@ -74,7 +74,7 @@ def make_loader(df: pd.DataFrame, cfg: dict, train: bool, seed: int = 0, drop_la
     sample_weights: draw each epoch's images at random in proportion to these weights (with
     replacement), instead of one pass over every image."""
     d = cfg["data"]
-    tf = train_transform(d["img_size"]) if train else eval_transform(d["img_size"], d["resize_short"])
+    tf = train_transform(d["img_size"], d.get("colour_aug", False)) if train else eval_transform(d["img_size"], d["resize_short"])
     ds = SkinDataset(df, image_loader(cfg), tf, classes_of(cfg), d["label_col"])
     g = torch.Generator().manual_seed(seed)
     nw = cfg["train"]["num_workers"]
@@ -99,11 +99,16 @@ def build_model(cfg: dict, init_weights: bool = True) -> Classifier:
     m = cfg["model"]
     weights = m.get("weights", "none")
     arch = m.get("arch", "skinnet")
-    allowed = {"skinnet": ("none",), "resnet18": ("none", "imagenet"), "panderm_base": ("none", "panderm")}
+    allowed = {"skinnet": ("none",), "resnet18": ("none", "imagenet"), "panderm_base": ("none", "panderm"),
+               "panderm_large": ("none", "panderm")}
     if weights not in allowed.get(arch, ("none",)):
         raise ValueError(f"model.weights {weights!r} does not go with model.arch {arch!r}")
-    return Classifier(len(classes_of(cfg)), m["width"], m["depths"], m["drop"],
-                      arch=arch, pretrained=init_weights and weights != "none")
+    model = Classifier(len(classes_of(cfg)), m["width"], m["depths"], m["drop"],
+                       arch=arch, pretrained=init_weights and weights != "none", img_size=cfg["data"]["img_size"],
+                       **({"drop_path": m["drop_path"]} if m.get("drop_path") else {}))
+    if m.get("grad_checkpointing"):   # PanDerm's ViTs: the same numbers for less GPU memory and more time
+        model.backbone.net.set_grad_checkpointing(True)
+    return model
 
 
 def save_config(cfg: dict, path: Path) -> None:
