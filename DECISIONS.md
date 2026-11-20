@@ -743,3 +743,48 @@ Against the ImageNet ResNet-18 at learning rate 1e-4 (section 19):
 - The same trade as ideas I and O on the from-scratch track: a little lost at home for a little gained on MIDAS, neither supported.
 
 **Idea PF: an average of the weights (18 Nov 2026).** Written before the run. Every PanDerm seed peaks one to three epochs into full training and declines after, and PE shows that regularising each step does not move that peak. PF keeps PanDerm checkpoint 1's recipe and changes only which weights are validated, selected and kept: a running average of the weights along the way (`train.ema_decay` 0.999 per step, so about the last 1,000 steps, two epochs, carry most of the weight), not the weights at the end of one epoch. Averaging weights along a training run is a standard way to land in a flatter region that holds up better on unseen hospitals (SWAD, Cha et al., NeurIPS 2021, built for exactly that; an exponential average is its simplest form). The average is kept in CPU memory and updated every 4 steps (`train.ema_every`; measured: 0.17 s an update, about 4% more time): a second copy of PanDerm Large on the GPU needs 8.2 GB of the 8 GB. Early stopping follows the average's validation score; everything else is unchanged (`configs/panderm-idea-f.yaml`). Judged by section 24's rule against `panderm-c1`. Expectation: a later, slightly higher peak at home; on DDI and MIDAS, if anything, a small gain.
+
+**Outcome of idea PF (20 Nov 2026): passed step 1, failed on the test sets; discarded.** Three seeds, test-time flips and the seed average. The seeds peaked at epochs 7, 6 and 7 (PanDerm checkpoint 1's at 6, 5 and 4), with single-seed within-source AUC on `val` of 0.981, 0.983 and 0.983 against 0.976, 0.973 and 0.974: the averaged weights peaked later and higher, as expected. Step 1 passed (higher on both validation sets, neither by a supported amount), so it was scored once on the test sets (ledger, 20 Nov). Against `panderm-c1`:
+
+| Set | Score | PanDerm checkpoint 1 | Idea PF | Difference [95% interval] | Supported |
+| --- | --- | --- | --- | --- | --- |
+| `val` | Within-source AUC | 0.983 | 0.985 | +0.002 [−0.002, +0.006] | no |
+| `midas_val` | AUC | 0.856 | 0.872 | +0.016 [−0.002, +0.032] | no |
+| `test` | AUC | 0.977 | 0.978 | +0.001 [−0.002, +0.005] | no |
+| `test` | Within-source AUC | 0.982 | 0.982 | +0.000 [−0.004, +0.003] | no |
+| `midas_test` | AUC | 0.874 | 0.874 | −0.000 [−0.016, +0.018] | no |
+| DDI | AUC | 0.686 | 0.668 | −0.018 [−0.031, −0.006] | **yes, lower** |
+| DermaCon-IN (65 photos) | AUC | 0.850 | 0.857 | +0.007 [−0.011, +0.036] | no |
+
+- Level at home and on MIDAS test, and lower on DDI by a supported amount, so the rule fails outright. A supported loss on DDI is not a narrow miss (as with idea S), so it is not put to the team. Its config and runs are deleted; the ledger keeps its rows, and `train.ema_decay` stays in the code.
+- Against `panderm` (the track's start) it is ahead on `test` and `midas_test` by supported amounts and on DDI by +0.018, not supported, so most of what it has is checkpoint 1's.
+- The reading: averaging the weights made a smoother fit to our training sources, which showed on `val`, and cost a little on the one hospital no model has seen, like idea N's longer schedule on the from-scratch track (DDI 0.657 → 0.592). On both tracks, more fitting to our own photos has not reached DDI. The two regularisers tried on PanDerm (PE, PF) both raised `midas_val` without a supported gain and neither moved DDI up.
+- By the team's instruction of 20 Nov, no new training is started until the team decides the next step.
+
+**PanDerm checkpoint 1's config stands alone (20 Nov 2026, team).** `configs/panderm-c1.yaml` now extends `panderm.yaml` with idea PA's settings written out, instead of extending `panderm-idea-a.yaml`; the resolved config is identical, so the checkpoint is unchanged. PA's config and runs no longer carry anything the checkpoint needs; they stay until the team decides on stored weights at the end of the PanDerm track.
+
+## 25. Half of DDI in training, on both tracks (20 Nov 2026)
+
+**Decided by the team (20 Nov), written before any training.** DDI has stayed near 0.65 on every from-scratch model and reached 0.686 only with PanDerm Large; tuning how either network trains (PE, PF, and N on the from-scratch track) has not moved it, and adding MIDAS's own photos is what raised MIDAS (ideas J and O). So both tracks now try the same thing with DDI: half of it in training, the other half kept for testing.
+
+**The split.** DDI has no patient IDs, so every image counts as its own patient and the unit is the near-duplicate group (650 groups for 656 images). `make_splits` (`splits.ddi` in `configs/data.yaml`) divides it in two, stratified by cancer and skin type (I–II, III–IV, V–VI), with the project's split seed:
+
+| | Cancers I–II | III–IV | V–VI | Not cancer I–II | III–IV | V–VI | All |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ddi_train` (may be trained on) | 24 | 37 | 24 | 80 | 83 | 80 | 328 |
+| `ddi_hold` (test only) | 25 | 37 | 24 | 79 | 84 | 79 | 328 |
+
+Nothing else in the manifest changed (checked row by row). `ddi_hold` is test-only like `ddi_test` was: scored once per model through the ledger. There is no DDI validation set, so no model is chosen on DDI.
+
+**Earlier models on `ddi_hold`.** Every earlier model was scored once on all of DDI. Its score on `ddi_hold` is cut from those predictions (`derive subset --source ddi_test --splits ddi_hold`): no image is looked at again. On `ddi_hold`, checkpoint 4 scores 0.641 and PanDerm checkpoint 1 0.691 (0.650 and 0.686 on all of DDI).
+
+**The two ideas.** Each is its track's current checkpoint with `ddi_train` added to `data.train_splits`, nothing else changed. Drawn like every other dataset in training: cancer and not cancer equally often inside DDI, and DDI's share of the draws its share of the images (about 2%).
+
+- **T** (from scratch, `configs/skinnet-idea-t.yaml`): checkpoint 4's recipe + `ddi_train`. Compared with `skinnet-c4`.
+- **PG** (PanDerm, `configs/panderm-idea-g.yaml`): PanDerm checkpoint 1's recipe + `ddi_train`. Compared with `panderm-c1`.
+
+**How each is judged.** Sections 19 and 24 unchanged, with `ddi_hold` in place of DDI: step 1 on `val` (within-source AUC) and `midas_val`, higher on both and neither lower by a supported amount; then scored once on `test`, `midas_test`, `ddi_hold` and DermaCon-IN; a new checkpoint (`skinnet-c5`, `panderm-c2`) if higher on `test`, `midas_test` and `ddi_hold`, at least one by a supported amount, none lower by a supported amount, and DermaCon-IN not lower by a supported amount. Narrow misses go to the team. The two run one after the other, T first (about 2 hours), then PG (about 6).
+
+**What a gain would mean.** A model trained on half of DDI has seen DDI's hospital, so a gain on `ddi_hold` shows it learned that hospital's photos and lesions, as MIDAS's gain did after `midas_train`; it does not show the model travels to a hospital it has never seen. If either idea becomes a checkpoint, from then on its track reports DDI on `ddi_hold` only, and DermaCon-IN (65 tumour photos) is the only source no model has trained on. Reported as such, beside the results without DDI in training.
+
+**Expectation.** A gain on `ddi_hold` on both tracks, larger from scratch (it has more to gain), as MIDAS rose 0.64 → 0.75 with its own photos; home and MIDAS level. The half-size test set makes a supported DDI gain harder to show: about 85 cancers instead of 171.
