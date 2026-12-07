@@ -62,7 +62,7 @@ def workdir(tmp_path_factory):
     pd.DataFrame(pad).to_csv(raw / "pad_ufes_20/metadata.csv", index=False)
 
     ddi = []
-    for i in range(40):
+    for i in range(80):   # enough for a 20% test part of at least 10 images
         cls = ["bcc", "mel", "benign", "benign"][i % 4]
         name = f"{i:06d}.png"
         _img(raw / f"ddi/images/{name}", cls, rng, skin=(90, 60, 45))
@@ -73,14 +73,15 @@ def workdir(tmp_path_factory):
     pd.DataFrame(ddi).to_csv(raw / "ddi/ddi_metadata.csv", index=False)
 
     (root / "configs").mkdir()
-    for f in (REPO / "configs").rglob("*.yaml"):                        # configs/, configs/, configs/panderm/
+    for f in (REPO / "configs").rglob("*.yaml"):                        # configs/
         (root / "configs" / f.relative_to(REPO / "configs")).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, root / "configs" / f.relative_to(REPO / "configs"))
     data = yaml.safe_load((root / "configs/data.yaml").read_text())
     data["splits"]["min_pad_dark"] = 5
     (root / "configs/data.yaml").write_text(yaml.safe_dump(data))
-    tiny = {"extends": "skinnet.yaml", "name": "tiny", "data": {"img_size": 64, "resize_short": 72},
-            "model": {"width": 8, "depths": [1, 1, 1, 1]},
+    small = (REPO / "tests/configs/tiny_vit.yaml").read_text(encoding="utf-8")   # the tests' tiny ViT
+    (root / "configs/tiny_vit.yaml").write_text(small.replace("extends: ../../configs/data.yaml", "extends: data.yaml"))
+    tiny = {"extends": "tiny_vit.yaml", "name": "tiny", "data": {"img_size": 64, "resize_short": 72},
             "train": {"epochs": 3, "warmup_epochs": 1, "patience": 2, "batch_size": 16, "num_workers": 0,
                       "amp": False}}
     (root / "configs/tiny.yaml").write_text(yaml.safe_dump(tiny))
@@ -110,9 +111,9 @@ def test_pipeline(workdir, monkeypatch):
     main = m[m["split"].isin(["train", "val", "test"])]
     assert set(main["label_cancer"]) == {"cancer", "not_cancer"} and set(main["dataset"]) == {"fitzpatrick17k", "pad_ufes_20"}
     assert main["fst"].isna().any() and (main["fst"] >= 4).any()        # skin type plays no part in the split
-    assert 0.6 < (main["split"] == "train").mean() < 0.8
+    assert 0.5 < (main["split"] == "train").mean() < 0.7     # 60 / 20 / 20 (section 10)
     assert by_id.loc["f17k_dup1", "split"] == by_id.loc["f17k_h0001", "split"]   # duplicates stay together
-    assert set(m.loc[m["dataset"] == "ddi", "split"]) == {"ddi_train", "ddi_val", "ddi_hold"}   # quarter, quarter, half (sections 25, 26)
+    assert set(m.loc[m["dataset"] == "ddi", "split"]) == {"ddi_train", "ddi_val", "ddi_hold"}   # 60 / 20 / 20
     assert set(m.loc[m["label_4class"] == "ak", "split"]) <= {"ak_side", "excluded"}
     make_splits.check_no_leakage(m)
     assert {p.stem for p in Path("data/splits").glob("*.csv")} == set(m["split"]) - {"excluded"}
@@ -208,12 +209,8 @@ def test_pipeline(workdir, monkeypatch):
     same = compare.main(["--a", "tiny", "--b", "tiny", "--splits", "val", "--n-boot", "50"])
     assert (same["diff"] == 0).all() and (same["supported"] == "no").all()
 
-    # derived models (how checkpoint 1-TTA is built): test-time flips, then the seed average
+    # the seed average
     from skincancer import derive
-    derive.main(["tta", "--exp", "tiny", "--name", "tiny_tta"])
-    assert yaml.safe_load(Path("runs/tiny_tta/s1/config.yaml").read_text())["eval"]["tta"] is True
-    for seed in (0, 1):
-        predict.main(["--run", f"runs/tiny_tta/s{seed}", "--splits", "val"])
     derive.main(["ensemble", "--exp", "tiny", "--name", "tiny_ens", "--splits", "val", "test"])
     ens = pd.read_csv("runs/tiny_ens/avg/preds/val.csv").set_index("image_id")
     parts = [pd.read_csv(f"runs/tiny/s{k}/preds/val.csv").set_index("image_id").loc[ens.index] for k in (0, 1)]
@@ -236,21 +233,6 @@ def test_pipeline(workdir, monkeypatch):
     both = yaml.safe_load(Path("runs/tiny_both/s0/summary.json").read_text())
     assert both["n_train"] == m["split"].isin(["train", "val"]).sum()
 
-    from skincancer.analysis import gradcam
-    gradcam.main(["--run", "runs/tiny/s0", "--split", "test", "--n", "3"])
-
-
-def test_training_with_mixing_sam_and_mixstyle(workdir, monkeypatch):
-    monkeypatch.chdir(workdir)
-    from skincancer import train
-    train.main(["--config", "configs/tiny.yaml", "--seed", "0", "--set", "name=tiny_reg", "--set", "train.epochs=2",
-                "--set", "train.mix={mixup: 0.2, cutmix: 1.0, prob: 1.0}", "--set", "train.sam_rho=0.05",
-                "--set", "train.class_weighting=none",
-                "--set", "model.mixstyle={stages: [0, 1], p: 0.5, alpha: 0.1}"])
-    hist = pd.read_csv("runs/tiny_reg/s0/history.csv")
-    assert len(hist) == 2 and hist["loss"].notna().all()
-    assert Path("runs/tiny_reg/s0/preds/test.csv").exists()
-
 
 def test_keep_last_epoch_and_watch_splits(workdir, monkeypatch):
     monkeypatch.chdir(workdir)
@@ -270,3 +252,25 @@ def test_keep_last_epoch_and_watch_splits(workdir, monkeypatch):
     with pytest.raises(ValueError, match="patience"):
         train.main(["--config", "configs/tiny.yaml", "--seed", "0", "--set", "name=tiny_bad_keep", "--set",
                     "train.keep=last", "--set", "train.patience=2"])
+
+
+def test_skinnet_kd_trains_with_sam_and_a_teacher(workdir, monkeypatch):
+    """SkinNet-KD end to end (DECISIONS.md, section 19): SkinNet from random weights, SAM and a running
+    average of the weights, taught by two runs of the tiny ViT trained in test_pipeline."""
+    monkeypatch.chdir(workdir)
+    from skincancer import train
+    assert Path("runs/tiny/s0/best.pt").exists() and Path("runs/tiny/s1/best.pt").exists()
+    common = ["--config", "configs/tiny.yaml", "--seed", "0", "--set", "model.arch=skinnet", "--set", "model.width=8",
+              "--set", "model.depths=[1, 1, 1, 1]", "--set", "train.sam_rho=0.05", "--set", "train.ema_decay=0.9",
+              "--set", "train.epochs=2", "--set", "train.patience=0"]
+    train.main(common + ["--set", "name=tiny_student"])
+    train.main(common + ["--set", "name=tiny_kd", "--set", "train.kd={teacher: [runs/tiny/s0, runs/tiny/s1], weight: 0.5}"])
+    for name in ("tiny_student", "tiny_kd"):
+        hist = pd.read_csv(f"runs/{name}/s0/history.csv")
+        assert len(hist) == 2 and np.isfinite(hist["loss"]).all()
+        assert Path(f"runs/{name}/s0/preds/test.csv").exists()
+    # the teacher changes the loss, nothing else: same data, same first epoch's draws
+    a, b = pd.read_csv("runs/tiny_student/s0/history.csv"), pd.read_csv("runs/tiny_kd/s0/history.csv")
+    assert a["loss"].iloc[0] != b["loss"].iloc[0]
+    with pytest.raises(ValueError, match="grad_accum"):
+        train.main(common + ["--set", "name=tiny_bad", "--set", "train.grad_accum=2"])

@@ -12,20 +12,26 @@ Derm7pt (Kawahara et al., IEEE JBHI 2019; CC BY-NC-ND 4.0, never shown in figure
 clinical (non-dermoscopic) photo per case from an Italian dermoscopy atlas. Mostly nevi and
 melanomas, some BCC, no SCC. It records no skin type.
 
-MILK10k (ISIC collection 425, MILK study team, CC BY-NC 4.0; idea Q): clinical close-ups of
+MILK10k (ISIC collection 425, MILK study team, CC BY-NC 4.0): clinical close-ups of
 biopsied lesions from five centres. Only histopathology-confirmed lesions are used.
     python -m skincancer.data.extra milk10k --download && python -m skincancer.data.extra milk10k
 
-ISIC 2019 (ISIC collection 65: HAM10000, BCN_20000, MSK; CC licences per image; idea K):
+ISIC 2019 (ISIC collection 65: HAM10000, BCN_20000, MSK; CC licences per image):
 dermoscopy, a different kind of image from every evaluation set. A fixed subsample of 2,500
 cancers and 2,500 not cancer, one image per lesion, stored resized to 512 px on the short side.
     python -m skincancer.data.extra isic2019 --download && python -m skincancer.data.extra isic2019
 
-Asan and Hallym (Han et al., J Invest Dermatol 2018; figshare 5406136, CC BY 4.0; idea S):
+Asan and Hallym (Han et al., J Invest Dermatol 2018; figshare 5406136, CC BY 4.0):
 clinical photos from two Korean hospitals, published only as contact sheets of 99 x 99 px
 thumbnails, one sheet per diagnosis; the download cuts them into single photos. Only photos
 marked as biopsied are used, and a fixed subsample of 2,500 cancers and 2,500 not cancer.
     python -m skincancer.data.extra asan --download && python -m skincancer.data.extra asan
+
+DDI-2 (Stanford AIMI on Redivis, research use only, never shown in figures or shared): photos of
+Asian patients, histopathology-confirmed (data/download_ddi2.py; rows from external.ddi2_rows).
+Trained on since 28 Nov 2026; split 60 / 20 / 20 by patient, and its validation and test parts join
+DDI's ddi_val and ddi_hold (data/split_extra.py; DECISIONS.md, section 12).
+    python -m skincancer.data.extra ddi2
 """
 from __future__ import annotations
 
@@ -42,6 +48,7 @@ from .dedup import cosine_pairs, embed, hash_pairs, phash_ints
 EXTRA_DIR = Path("data/extra")
 EXTRA_SPLIT = "train_extra"
 NOT_EVALUATION = {"train", "excluded"}   # duplicates of these cannot leak into a score
+TRAINED_EXTRAS = ["milk10k", "derm1m_mf", "ddi2"]   # the extra sets the base model trains on (configs/skinnet.yaml)
 
 
 def derm7pt_rows(root: Path) -> pd.DataFrame:
@@ -203,7 +210,7 @@ def isic_binary(clin: pd.DataFrame, need_biopsy: bool) -> tuple[pd.Series, pd.Se
 
 
 ISIC2019_API = "https://api.isic-archive.com/api/v2/images/search/?collections=65&limit=100"   # Challenge 2019: Training
-ISIC2019_PER_CLASS = 2500   # idea K (DECISIONS.md, section 20): 2,500 cancers + 2,500 not cancer
+ISIC2019_PER_CLASS = 2500   # 2,500 cancers + 2,500 not cancer
 ISIC2019_SHORT_SIDE = 512   # stored resized: some originals are 6000 px wide
 
 
@@ -215,7 +222,7 @@ def _isic2019_meta(root: Path) -> list[dict]:
 def isic2019_rows(root: Path) -> pd.DataFrame:
     """ISIC 2019 challenge training set (ISIC collection 65; HAM10000, BCN_20000 and MSK, each
     image under its own CC licence, recorded in `licence`): dermoscopy. Every image is labelled;
-    a fixed random subsample is kept (idea K): one image per lesion, then 2,500 cancers and
+    a fixed random subsample is kept: one image per lesion, then 2,500 cancers and
     2,500 not cancer, drawn with seed 0. Labels as MILK10k, without needing a biopsy, since the
     challenge's benign ground truth includes follow-up and expert consensus."""
     rows = _isic2019_meta(root)
@@ -300,7 +307,7 @@ def isic2019_download(root: Path, workers: int = 16) -> None:
 
 ASAN_URL = "https://ndownloader.figshare.com/files/9318406"   # figshare 5406136, "Asan and Hallym (thumbnails).zip"
 ASAN_MD5 = "8d98bb2a7fd0d4a0d409c8625753d205"
-ASAN_PER_CLASS = 2500   # idea S (DECISIONS.md, section 22): same share of the draws as MILK10k and idea K
+ASAN_PER_CLASS = 2500   # the same size as the ISIC 2019 subsample
 # sheet class -> diagnosis in the label map's words; intraepithelial carcinoma is Bowen's disease (SCC in situ)
 ASAN_DIAGNOSIS = {"bcc": "basal cell carcinoma", "back-bcc": "basal cell carcinoma", "hallym-bcc": "basal cell carcinoma",
                   "scc": "squamous cell carcinoma", "intraepithelial-carcinoma": "bowen disease", "melanoma": "melanoma",
@@ -445,8 +452,9 @@ def drop_eval_duplicates(extra: pd.DataFrame, manifest: pd.DataFrame, root: Path
 
 def build(name: str, cfg: dict, check_duplicates: bool = True) -> pd.DataFrame:
     root = Path(cfg["data_root"])
+    from .external import ddi2_rows   # external imports this module
     df = {"derm7pt": derm7pt_rows, "milk10k": milk10k_rows, "isic2019": isic2019_rows,
-          "asan": asan_rows}[name](root)
+          "asan": asan_rows, "ddi2": ddi2_rows}[name](root)
     df["exclude_reason"] = pd.Series(np.nan, index=df.index, dtype=object)
     df.loc[df["label_binary"].isna(), "exclude_reason"] = "no_cancer_label"
     if "in_subsample" in df:
@@ -461,15 +469,32 @@ def build(name: str, cfg: dict, check_duplicates: bool = True) -> pd.DataFrame:
     return df
 
 
-def load_extra(names: list[str], label_col: str, classes: list[str], extra_dir: Path = EXTRA_DIR) -> pd.DataFrame:
+EXTRA_SPLITS = Path("data/extra_splits.csv")   # this repository's 60 / 20 / 20 split of the extra sets
+
+
+def with_extra_splits(df: pd.DataFrame, splits: Path = EXTRA_SPLITS) -> pd.DataFrame:
+    """The rows of the shared extra tables with this repository's split (data/split_extra.py) in
+    place of theirs, for every image it lists; an image not listed keeps its table's split."""
+    if not Path(splits).exists():
+        return df
+    s = pd.read_csv(splits).set_index("image_id")["split"]
+    df = df.copy()
+    listed = df["image_id"].isin(s.index)
+    df.loc[listed, "split"] = df.loc[listed, "image_id"].map(s)
+    return df
+
+
+def load_extra(names: list[str], label_col: str, classes: list[str], extra_dir: Path = EXTRA_DIR,
+               splits: Path = EXTRA_SPLITS) -> pd.DataFrame:
     """Rows of the named extra sets that may be trained on."""
     df = pd.concat([pd.read_csv(Path(extra_dir) / f"{n}.csv") for n in names], ignore_index=True)
+    df = with_extra_splits(df, splits)
     return df[(df["split"] == EXTRA_SPLIT) & df[label_col].isin(classes)].reset_index(drop=True)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", choices=["derm7pt", "milk10k", "isic2019", "asan", "hiba", "mednode", "mcrsl"])
+    ap.add_argument("name", choices=["derm7pt", "milk10k", "isic2019", "asan", "hiba", "mednode", "mcrsl", "ddi2"])
     ap.add_argument("--download", action="store_true", help="milk10k, isic2019, asan, hiba, mednode, mcrsl: fetch the tables and photos, then stop")
     ap.add_argument("--data-config", default="configs/data.yaml")
     args = ap.parse_args(argv)

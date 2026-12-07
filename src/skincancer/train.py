@@ -1,4 +1,6 @@
-"""Train SkinNet from random weights: every layer, one learning rate, no pretrained weights.
+"""Train SkinNet from random weights, with SAM (train.sam_rho) and PanDerm as its teacher (train.kd;
+DECISIONS.md, section 19). The same loop fine-tuned PanDerm's ViT in skittlegit/PanDerm: the head alone
+first (train.head_epochs), then every layer with a rate that shrinks towards the input (train.layer_decay).
 
     python -m skincancer.train --config configs/skinnet.yaml --seed 0
 
@@ -19,7 +21,7 @@ import torch
 import torch.nn as nn
 
 from . import runs
-from .regularize import mix_batch, sam_step, soft_cross_entropy
+from .regularize import distill_loss, mix_batch, sam_step, soft_cross_entropy
 from .config import load_config
 from .metrics import auc, source_auc
 
@@ -60,23 +62,34 @@ def selection_score(y: np.ndarray, p_cancer: np.ndarray, source: np.ndarray, met
     raise ValueError(f"unknown train.select_metric {metric!r}")
 
 
-def make_scheduler(opt, epochs: int, warmup: int = 0):
-    """Stepped once per epoch: linear warm-up over `warmup` epochs, then cosine decay to zero."""
-    rest = max(epochs - warmup, 1)
+def make_scheduler(opt, epochs: int, warmup: int = 0, head_epochs: int = 0, head_lr: float | None = None):
+    """Stepped once per epoch: linear warm-up over `warmup` epochs, then cosine decay to zero.
+    With head_epochs (DECISIONS.md, section 5) the first head_epochs train only
+    the parameter groups marked `head`, at the constant rate head_lr; every other group's rate
+    is zero until then, and the warm-up and cosine run over the epochs that remain."""
+    rest = max(epochs - head_epochs - warmup, 1)
 
-    def factor(e):
+    def body(e):
+        e -= head_epochs
+        if e < 0:
+            return 0.0
         return (e + 1) / warmup if e < warmup else 0.5 * (1 + math.cos(math.pi * (e - warmup) / rest))
 
-    return torch.optim.lr_scheduler.LambdaLR(opt, factor)
+    def head(g):
+        base = g["lr"]   # read now: the scheduler changes g["lr"] as it steps
+        return lambda e: head_lr / base if e < head_epochs else body(e)
+
+    return torch.optim.lr_scheduler.LambdaLR(
+        opt, [head(g) if g.get("head") and head_epochs else body for g in opt.param_groups])
 
 
 class WeightAverage:
-    """A running average of the network's weights (idea PF, DECISIONS.md section 24): every
+    """A running average of the network's weights (train.ema_decay): every
     `every` training steps avg <- avg + (1 - decay**every) * (weights - avg), so `decay` is the
     per-step rate and about 1 / (1 - decay) steps carry most of the weight. Kept in CPU memory: a
     second copy of PanDerm Large on the GPU would not fit in 8 GB. swap() exchanges the network's
     weights with the average, in place; a second swap() puts them back. Batch norm's running
-    statistics (SkinNet, idea W) are averaged with the weights, so the averaged weights are never
+    statistics, if any, are averaged with the weights, so the averaged weights are never
     paired with statistics gathered for other weights."""
 
     def __init__(self, model, decay: float, every: int = 1):
@@ -113,18 +126,36 @@ class WeightAverage:
         self.steps = st["steps"]
 
 
+def param_groups(model, lr: float, layer_decay: float | None = None) -> list[dict]:
+    """Parameter groups for AdamW. The linear head is its own group, marked `head`. With
+    layer_decay (PanDerm's ViT only) each transformer block's rate is the one above it times
+    layer_decay: the final norm trains at lr, block 11 at lr * decay, ..., the patch embedding
+    and class token at lr * decay^13, so the early, general features move least."""
+    groups = [{"params": list(model.head.parameters()), "lr": lr, "head": True}]
+    if not layer_decay:
+        return groups + [{"params": [p for p in model.backbone.parameters() if p.requires_grad], "lr": lr}]
+    from .models import PanDermViT
+    if not isinstance(model.backbone, PanDermViT):
+        raise ValueError("train.layer_decay is set up for PanDerm's ViTs only")
+    depth = len(model.backbone.net.blocks)
+    by_layer: dict[int, list] = {}
+    for name, p in model.backbone.net.named_parameters():
+        if not p.requires_grad:
+            continue
+        layer = int(name.split(".")[1]) + 1 if name.startswith("blocks.") else depth + 1 if name.startswith("norm.") else 0
+        by_layer.setdefault(layer, []).append(p)
+    return groups + [{"params": ps, "lr": lr * layer_decay ** (depth + 1 - layer)} for layer, ps in sorted(by_layer.items())]
+
+
 def train(cfg: dict) -> dict:
-    t = cfg["train"]
-    for key in ("layer_decay", "head_epochs"):   # PanDerm's options, in skittlegit/PanDerm since section 31
-        if t.get(key):
-            raise ValueError(f"train.{key} is for PanDerm's ViTs (skittlegit/PanDerm)")
     runs.set_seed(cfg["seed"])
     rdir = runs.run_dir(cfg)
     rdir.mkdir(parents=True, exist_ok=True)
     runs.save_config(cfg, rdir / "config.yaml")
     dev = runs.device()
     classes = runs.classes_of(cfg)
-    manifest = pd.read_csv(cfg["manifest"])
+    t = cfg["train"]
+    manifest = runs.read_manifest(cfg["manifest"])   # with MILK10k's validation part (section 10)
     train_df = runs.labelled(runs.split_rows(manifest, cfg["data"]["train_splits"]), cfg)
     if cfg["data"].get("extra_train"):   # training-only data kept outside the manifest (data/extra.py)
         from .data.extra import load_extra
@@ -164,16 +195,30 @@ def train(cfg: dict) -> dict:
     y_all = np.asarray(val_loader.dataset.labels)
     criterion = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=dev),
                                     label_smoothing=float(t["label_smoothing"]))
-    opt = torch.optim.AdamW(model.parameters(), lr=t["lr"], weight_decay=t["weight_decay"])
-    sched = make_scheduler(opt, t["epochs"], t["warmup_epochs"])
+    opt = torch.optim.AdamW(param_groups(model, t["lr"], t.get("layer_decay")), lr=t["lr"],
+                            weight_decay=t["weight_decay"])
+    sched = make_scheduler(opt, t["epochs"], t["warmup_epochs"], t.get("head_epochs", 0), t.get("head_lr"))
     use_amp = t["amp"] and dev.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     ema = WeightAverage(model, t["ema_decay"], t.get("ema_every", 1)) if t.get("ema_decay") else None
-    mix = t.get("mix") or {}                 # {mixup: alpha, cutmix: alpha, prob: p} (section 32)
+    mix = t.get("mix") or {}                    # {mixup: alpha, cutmix: alpha, prob: p} (PanDerm's own recipe, on hold; section 11)
     if mix and t["class_weighting"] != "none":
         raise ValueError("train.mix uses soft targets without class weights: set train.class_weighting to none")
-    sam_rho = float(t.get("sam_rho") or 0)   # sharpness-aware minimisation (section 32)
+    accum = int(t.get("grad_accum") or 1)       # batches per optimiser step (batch 128 = 32 x 4 in 8 GB)
     smoothing = float(t["label_smoothing"])
+    sam_rho = float(t.get("sam_rho") or 0)      # sharpness-aware minimisation, SkinNet's recipe (section 19)
+    if sam_rho and accum > 1:
+        raise ValueError("train.sam_rho steps on every batch: set train.grad_accum to 1")
+    kd = t.get("kd") or {}                      # {teacher: [run dirs], weight: w, temperature: T} (section 19)
+    teacher = None
+    if kd:
+        from .distill import Teacher
+        kd_weight, kd_temp = float(kd["weight"]), float(kd.get("temperature", 1.0))
+        if not 0 < kd_weight <= 1:
+            raise ValueError(f"train.kd.weight {kd_weight} must be in (0, 1]")
+        teacher = Teacher(kd["teacher"], cfg, dev, kd_temp)
+        print(f"[{cfg['name']} s{cfg['seed']}] teacher: {len(teacher.models)} runs, weight {kd_weight}, "
+              f"temperature {kd_temp}", flush=True)
 
     def autocast():
         return torch.autocast(dev.type, enabled=use_amp)
@@ -202,33 +247,49 @@ def train(cfg: dict) -> dict:
         t0 = time.time()
         model.train()
         tot, n, hits = 0.0, 0, 0
+        opt.zero_grad(set_to_none=True)
+        pending = 0
         for x, y in tr_loader:
             x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+            target = None
             if mix:
                 x, target = mix_batch(x, y, len(classes), mix.get("mixup", 0), mix.get("cutmix", 0), mix.get("prob", 1.0))
+            p_teacher = teacher(x) if teacher is not None else None   # the very images the student sees
 
-                def loss_of(m, x=x, target=target):
-                    o = m(x)
-                    return o, soft_cross_entropy(o, target, smoothing)
-            else:
-                def loss_of(m, x=x, y=y):
-                    o = m(x)
-                    return o, criterion(o, y)
-            opt.zero_grad(set_to_none=True)
+            def loss_of(m, x=x, y=y, target=target, p_teacher=p_teacher):
+                o = m(x)
+                loss = soft_cross_entropy(o, target, smoothing) if target is not None else criterion(o, y)
+                if p_teacher is not None:
+                    loss = distill_loss(o, loss, p_teacher, kd_weight, kd_temp)
+                return o, loss
+
             if sam_rho:
                 out, loss = sam_step(model, loss_of, opt, scaler, sam_rho, autocast)
+                opt.zero_grad(set_to_none=True)
+                if ema is not None:
+                    ema.update()
             else:
                 with autocast():
                     out, loss = loss_of(model)
-                scaler.scale(loss).backward()
+                scaler.scale(loss / accum).backward()
+                pending += 1
+            hits += (out.argmax(1) == y).sum().item()   # logged only: accuracy on the (augmented, resampled) batches
+            if not sam_rho and pending == accum:
                 scaler.step(opt)
                 scaler.update()
-            hits += (out.argmax(1) == y).sum().item()   # logged only: accuracy on the (augmented, resampled) batches
-            if ema is not None:
-                ema.update()
+                opt.zero_grad(set_to_none=True)
+                pending = 0
+                if ema is not None:
+                    ema.update()
             tot += loss.item() * len(y)
             n += len(y)
-        lr = opt.param_groups[0]["lr"]
+        if pending:                                     # the epoch's last, smaller accumulation
+            scaler.step(opt)
+            scaler.update()
+            opt.zero_grad(set_to_none=True)
+            if ema is not None:
+                ema.update()
+        lr = opt.param_groups[-1]["lr"]   # the top of the backbone (the head's is the same after head_epochs)
         sched.step()
         model.eval()
         if ema is not None:   # validate, select and keep the averaged weights

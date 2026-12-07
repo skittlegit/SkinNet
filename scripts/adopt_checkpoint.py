@@ -1,6 +1,6 @@
-"""Make a kept idea the next checkpoint: one name everywhere (DECISIONS.md, section 15).
+"""Make a kept idea the next checkpoint: one name everywhere (DECISIONS.md, section 8).
 
-    python scripts/adopt_checkpoint.py skinnet-idea-ad skinnet-c6 "Checkpoint 6 (DECISIONS.md, section NN): was idea AD"
+    python scripts/adopt_checkpoint.py skinnet-idea-a skinnet-c1 "Checkpoint 1 (DECISIONS.md, section NN): was idea A"
 
 Renames, in place:
 - configs/<idea>.yaml -> <name>.yaml, with `name:` and the first comment line updated;

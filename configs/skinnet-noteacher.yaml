@@ -1,0 +1,7 @@
+# The control for skinnet (DECISIONS.md, section 19): the same network and training without the
+# teacher, on the labels alone. It shows what distilling gained; it never becomes a checkpoint.
+extends: skinnet.yaml
+name: skinnet-noteacher
+
+train:
+  kd: null

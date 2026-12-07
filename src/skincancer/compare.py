@@ -1,9 +1,11 @@
 """Paired comparison of two models on the same images.
 
-    python -m skincancer.compare --a skinnet-c4 --b skinnet-c5 --splits test --datasets pad_ufes_20
-    python -m skincancer.compare --a skinnet-c2 --b skinnet-c3 --splits test ddi_test midas_test
-    # one kind of cancer against every non-cancer in the set (here mycosis fungoides, section 29)
-    python -m skincancer.compare --a skinnet-c4 --b skinnet-c5 --splits ddi_hold --positives "mycosis.fungoides"
+    python -m skincancer.compare --a skinnet --b skinnet-idea-a --splits val midas_val ddi_val
+    python -m skincancer.compare --a skinnet --b skinnet-idea-a --splits test --datasets pad_ufes_20
+    # one kind of cancer against every non-cancer in the set (here mycosis fungoides)
+    python -m skincancer.compare --a skinnet --b skinnet-idea-a --splits ddi_hold --positives "mycosis.fungoides"
+    # leaving out images the pretrained model has already seen (DECISIONS.md, section 3)
+    python -m skincancer.compare --a skinnet --b skinnet-idea-a --splits ext_isic2019 --exclude-ids data/weights/dermfm_zero/seen_image_ids.txt
 
 Two separate confidence intervals overlap long before a difference stops being real, because
 most of their width is which images happened to be in the test set, and both models share
@@ -38,10 +40,11 @@ def _scores(exp_dir: Path, split: str, ids=None):
 
 
 def compare(a: str, b: str, split: str, manifest: pd.DataFrame, runs_dir="runs", n_boot: int = 2000, seed: int = 0,
-            datasets=None, positives: str | None = None) -> list[dict]:
+            datasets=None, positives: str | None = None, exclude_ids=None) -> list[dict]:
     """datasets: score only the images from these sources (e.g. one source of a mixed test split).
     positives: keep only the cancers whose diagnosis matches this regular expression (case ignored);
-    every non-cancer stays."""
+    every non-cancer stays.
+    exclude_ids: image ids left out (e.g. images a pretrained model has already seen)."""
     ids, sa = _scores(exp_dir(a, runs_dir), split)
     _, sb = _scores(exp_dir(b, runs_dir), split, ids)
     meta = manifest.set_index("image_id").loc[ids]
@@ -49,6 +52,8 @@ def compare(a: str, b: str, split: str, manifest: pd.DataFrame, runs_dir="runs",
     keep = ~np.isnan(y)
     if datasets:
         keep &= meta["dataset"].isin(datasets).to_numpy()
+    if exclude_ids is not None:
+        keep &= ~meta.index.isin(set(exclude_ids))
     if positives:
         hit = meta["diagnosis"].astype(str).str.contains(positives, case=False, regex=True).to_numpy()
         keep &= (y != 1) | hit
@@ -89,14 +94,16 @@ def main(argv=None):
     ap.add_argument("--n-boot", type=int, default=2000)
     ap.add_argument("--datasets", nargs="+", help="only the images from these sources")
     ap.add_argument("--positives", help="only the cancers whose diagnosis matches this regex; all non-cancers stay")
+    ap.add_argument("--exclude-ids", help="file of image ids to leave out, one per line")
     args = ap.parse_args(argv)
     cfg = run_config(exp_dir(args.a, args.runs_dir))
     manifest = runs.read_manifest(cfg["manifest"])
+    excluded = Path(args.exclude_ids).read_text(encoding="utf-8").split() if args.exclude_ids else None
     rows = []
     for b in args.b:
         for split in args.splits:
             for r in compare(args.a, b, split, manifest, args.runs_dir, args.n_boot, datasets=args.datasets,
-                             positives=args.positives):
+                             positives=args.positives, exclude_ids=excluded):
                 rows.append({"b": b, **{k: v for k, v in r.items() if k != "b"}, "b_value": r["b"]})
     out = pd.DataFrame(rows).rename(columns={"a": "a_value"})
     out = out[["b", "split", "metric", "a_value", "b_value", "diff", "ci_lo", "ci_hi", "supported", "n"]]

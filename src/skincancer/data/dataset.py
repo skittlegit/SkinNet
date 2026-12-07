@@ -13,9 +13,11 @@ from albumentations.pytorch import ToTensorV2
 from torch.utils.data import Dataset
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+NORMS = {"imagenet": (MEAN, STD),                       # PanDerm
+         "half": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))}    # DermFM-Zero (its open_clip preprocessing)
 
 
-def train_transform(img_size: int, colour: bool = False) -> A.Compose:
+def train_transform(img_size: int, colour: bool = False, norm: str = "imagenet") -> A.Compose:
     """Augmentation for training from random weights on a few thousand images, where it is
     the main guard against memorising the training set. colour=True (`data.colour_aug`,
     off by default) also varies skin tone and lighting colour: darker or lighter by a
@@ -34,16 +36,16 @@ def train_transform(img_size: int, colour: bool = False) -> A.Compose:
         A.GaussianBlur(blur_limit=(3, 5), p=0.2),
         A.CoarseDropout(num_holes_range=(1, 3), hole_height_range=(0.1, 0.25),
                         hole_width_range=(0.1, 0.25), fill=0, p=0.5),
-        A.Normalize(MEAN, STD),
+        A.Normalize(*NORMS[norm]),
         ToTensorV2(),
     ])
 
 
-def eval_transform(img_size: int, resize_short: int) -> A.Compose:
+def eval_transform(img_size: int, resize_short: int, norm: str = "imagenet") -> A.Compose:
     return A.Compose([
         A.SmallestMaxSize(max_size=resize_short),
         A.CenterCrop(img_size, img_size),
-        A.Normalize(MEAN, STD),
+        A.Normalize(*NORMS[norm]),
         ToTensorV2(),
     ])
 

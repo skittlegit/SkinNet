@@ -1,7 +1,11 @@
-# SkinNet trained from random weights. The recipe is fixed in DECISIONS.md (Training);
-# change it there first. `--set key=value` overrides any field for a one-off run.
+# SkinNet, the base model (DECISIONS.md, section 19): our own convolutional network from random weights,
+# distilled from DermFM (skittlegit/DermFM, named PanDerm until 7 Dec 2026). DermFM's three seeds (../DermFM/checkpoints/dermfm), frozen and averaged,
+# score the very crop the student trains on (Beyer et al., CVPR 2022).
+# Loss: 0.5 x cross-entropy with the labels + 0.5 x KL divergence from the teacher, temperature 1.
+# DermFM's data, splits, sampling and augmentation; the old SkinNet's checkpoint 5 recipe
+# (60 epochs, SAM rho 0.05, a running average of the weights).
+# A fresh series (the user, 7 Dec 2026): ideas are skinnet-idea-<letter>, checkpoints skinnet-c<n>.
 extends: data.yaml
-
 name: skinnet                  # runs go to runs/<name>/s<seed>/ (skincancer/paths.py)
 seed: 0
 runs_dir: runs
@@ -9,33 +13,45 @@ results_dir: results
 
 data:
   label_col: label_cancer      # not_cancer / cancer
-  train_splits: [train]        # manifest splits to train on
-  val_splits: [val]            # picks the checkpoint and stops training; never a test split
-  extra_train: []              # training-only extra sets from data/extra/, e.g. [derm7pt]
+  train_splits: [train, midas_train, ddi_train]
+  val_splits: [val, milk10k_val]   # picks the epoch (within-source AUC); never a test split
+  extra_train: [milk10k, derm1m_mf, ddi2]   # extra sets from data/extra/: their training parts
   img_size: 224
   resize_short: 256            # evaluation: shorter side to 256, centre crop 224
+  norm: imagenet
 
 model:
-  width: 32                    # channels of the first stage; doubles every stage
-  depths: [2, 2, 2, 2]         # residual blocks per stage
-  drop: 0.3                    # dropout before the final linear layer
+  arch: skinnet                # models/skinnet.py, 2.8M parameters, random weights
+  weights: none
+  width: 32
+  depths: [2, 2, 2, 2]
+  drop: 0.3                    # dropout before the linear head
 
 train:
   epochs: 60
-  warmup_epochs: 3             # linear warm-up, then cosine decay to zero
-  patience: 15                 # stop after this many epochs without a better val AUC (0 = never)
-  lr: 1.0e-3                   # AdamW, every layer
+  head_epochs: 0
+  warmup_epochs: 3
+  patience: 0                  # every epoch runs; the best on val + milk10k_val is kept
+  lr: 1.0e-3
   weight_decay: 0.05
   label_smoothing: 0.1
-  class_weighting: balanced    # balanced | none: weight of each class in the loss
-  sampling: none               # none | source_class: which images an epoch draws
-  select_metric: auc           # auc | source_auc: the validation score that picks the checkpoint
+  class_weighting: none        # the sampling below already balances the classes
+  sampling: source_class       # cancer and not cancer drawn equally often inside each dataset
+  select_metric: source_auc
   batch_size: 32
-  num_workers: 8               # processes that load and augment images
-  amp: true                    # mixed precision, GPU only
+  num_workers: 8
+  amp: true
+  sam_rho: 0.05                # sharpness-aware minimisation
+  ema_decay: 0.9995            # a running average of the weights, validated and kept
+  ema_every: 1
+  kd:
+    teacher: [../DermFM/checkpoints/dermfm/s0, ../DermFM/checkpoints/dermfm/s1, ../DermFM/checkpoints/dermfm/s2]
+    weight: 0.5
+    temperature: 1.0
 
 eval:
-  # Predicted automatically after training. Test-only sets (ddi_test, dermacon_test,
-  # dermacon_other, midas_test) are never here: they go through `predict --final`.
-  splits: [val, test, ak_side, midas_val]
-  tta: false                   # average over the four flips when predicting
+  splits: [val, milk10k_val, test, ak_side, midas_val, ddi_val, derm1m_val]
+  tta: true
+  watch_splits: [midas_val, ddi_val]   # recorded every epoch in history.csv; they never pick the epoch
+  op_splits: [midas_val, ddi_val, milk10k_val]   # the 90%-sensitivity threshold (DECISIONS.md, section 15 of the teacher's)
+  op_weighting: per_set                          # each set's sensitivity counts equally

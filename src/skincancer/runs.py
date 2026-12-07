@@ -48,9 +48,12 @@ def classes_of(cfg: dict) -> list[str]:
     return CLASSES[cfg["data"]["label_col"]]
 
 
-EXTERNAL = Path("data/external.csv")   # outside test sets, split ext_<name> (data/external.py, section 27)
-DERM1M = Path("data/extra/derm1m_mf.csv")   # its held-back part, split derm1m_test (data/derm1m.py, section 29)
-TEST_ONLY = {"ddi_test", "ddi_hold", "dermacon_test", "dermacon_other", "midas_test", "derm1m_test"}
+EXTERNAL = Path("data/external.csv")   # outside test sets, split ext_<name> (data/external.py)
+# extra sets whose validation and test parts are evaluated (data/split_extra.py): MILK10k's milk10k_val
+# and milk10k_test, Derm1M's derm1m_val and derm1m_test, DDI-2's ddi_val and ddi_hold (section 12)
+EXTRA_EVALUATED = [Path("data/extra/milk10k.csv"), Path("data/extra/derm1m_mf.csv"), Path("data/extra/ddi2.csv")]
+NOT_EVALUATED = {"train_extra", "excluded", "derm1m_spare"}
+TEST_ONLY = {"ddi_test", "ddi_hold", "dermacon_test", "dermacon_other", "midas_test", "derm1m_test", "milk10k_test"}
 
 
 def is_test_only(split: str) -> bool:
@@ -58,14 +61,17 @@ def is_test_only(split: str) -> bool:
 
 
 def read_manifest(path) -> pd.DataFrame:
-    """The manifest, with the outside test sets (data/external.csv) and Derm1M's held-back test
-    part appended when they exist. Derm1M's training part stays out: it is loaded by data.extra_train."""
+    """The manifest, with the outside test sets (data/external.csv) and the validation and test parts
+    of the extra sets (EXTRA_EVALUATED, split by data/split_extra.py) appended when they exist. The
+    extra sets' training parts stay out: they are loaded by data.extra_train."""
+    from .data.extra import with_extra_splits
     parts = [pd.read_csv(path, low_memory=False)]
     if EXTERNAL.exists():
         parts.append(pd.read_csv(EXTERNAL, low_memory=False))
-    if DERM1M.exists():
-        d = pd.read_csv(DERM1M, low_memory=False)
-        parts.append(d[d["split"] == "derm1m_test"])
+    for table in EXTRA_EVALUATED:
+        if table.exists():
+            d = with_extra_splits(pd.read_csv(table, low_memory=False))
+            parts.append(d[~d["split"].isin(NOT_EVALUATED)])
     return pd.concat(parts, ignore_index=True)
 
 
@@ -89,7 +95,9 @@ def make_loader(df: pd.DataFrame, cfg: dict, train: bool, seed: int = 0, drop_la
     sample_weights: draw each epoch's images at random in proportion to these weights (with
     replacement), instead of one pass over every image."""
     d = cfg["data"]
-    tf = train_transform(d["img_size"], d.get("colour_aug", False)) if train else eval_transform(d["img_size"], d["resize_short"])
+    norm = d.get("norm", "imagenet")   # "half" for DermFM-Zero
+    tf = (train_transform(d["img_size"], d.get("colour_aug", False), norm) if train
+          else eval_transform(d["img_size"], d["resize_short"], norm))
     ds = SkinDataset(df, image_loader(cfg), tf, classes_of(cfg), d["label_col"])
     g = torch.Generator().manual_seed(seed)
     nw = cfg["train"]["num_workers"]
@@ -110,12 +118,23 @@ def make_loader(df: pd.DataFrame, cfg: dict, train: bool, seed: int = 0, drop_la
 
 
 def build_model(cfg: dict, init_weights: bool = True) -> Classifier:
-    """SkinNet from random weights. init_weights is kept for callers that load a saved best.pt next."""
+    """init_weights=False skips loading DermFM-Zero's weights when a saved best.pt is loaded next."""
     m = cfg["model"]
-    if m.get("weights", "none") != "none":
-        raise ValueError("SkinNet has no outside weights (PanDerm's are in skittlegit/PanDerm)")
-    return Classifier(len(classes_of(cfg)), m["width"], m["depths"], m["drop"], arch=m.get("arch", "skinnet"),
-                      img_size=cfg["data"]["img_size"], mixstyle=m.get("mixstyle"))
+    weights = m.get("weights", "none")
+    arch = m.get("arch", "panderm_large")
+    allowed = {"panderm_large": ("none", "dermfm_zero"), "panderm_tiny": ("none",), "skinnet": ("none",)}
+    if weights not in allowed.get(arch, ()):
+        raise ValueError(f"model.weights {weights!r} does not go with model.arch {arch!r}")
+    if arch == "skinnet" and (m.get("grad_checkpointing") or m.get("train_blocks") is not None or m.get("drop_path")):
+        raise ValueError("model.grad_checkpointing, train_blocks and drop_path are for PanDerm's ViTs only")
+    model = Classifier(len(classes_of(cfg)), m["drop"], arch=arch, pretrained=init_weights and weights != "none",
+                       img_size=cfg["data"]["img_size"], drop_path=m.get("drop_path", 0.0),
+                       width=m.get("width", 32), depths=m.get("depths", (2, 2, 2, 2)))
+    if m.get("train_blocks") is not None:   # partial fine-tuning: only the top k blocks train (section 11)
+        model.backbone.train_only_top(int(m["train_blocks"]))
+    if m.get("grad_checkpointing"):   # the same numbers for less GPU memory and more time
+        model.backbone.net.set_grad_checkpointing(True)
+    return model
 
 
 def save_config(cfg: dict, path: Path) -> None:

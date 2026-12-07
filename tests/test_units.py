@@ -4,7 +4,7 @@ import torch
 
 from skincancer.config import load_config
 from skincancer.labels import fst_bucket, map_diagnosis
-from skincancer.models import Classifier, SkinNet, target_layer
+from skincancer.models import Classifier
 
 
 @pytest.mark.parametrize("diagnosis,label", [
@@ -64,54 +64,37 @@ def test_fst_buckets():
 
 
 def test_config_extends_overrides_and_templates():
-    cfg = load_config("configs/skinnet.yaml", ["model.width=48", "seed=2", "name=skinnet_w{model.width}"])
-    assert cfg["name"] == "skinnet_w48" and cfg["seed"] == 2
+    cfg = load_config("tests/configs/tiny_vit.yaml", ["model.drop=0.5", "seed=2", "name=tiny_d{model.drop}"])
+    assert cfg["name"] == "tiny_d0.5" and cfg["seed"] == 2
     assert cfg["manifest"] == "data/manifest.csv"  # from data.yaml
     assert cfg["data"]["train_splits"] == ["train"] and cfg["data"]["val_splits"] == ["val"]
     assert cfg["data"]["label_col"] == "label_cancer"
     assert not set(cfg["eval"]["splits"]) & {"ddi_test", "dermacon_test", "dermacon_other", "midas_test"}   # test-only sets are never scored automatically
 
 
-def test_skinnet():
-    m = Classifier(2)
-    assert isinstance(m.backbone, SkinNet) and m.dim == 256
-    n_params = sum(p.numel() for p in m.parameters())
-    assert 2.5e6 < n_params < 3.2e6
-    assert all(p.requires_grad for p in m.parameters())          # every layer is trained
-    assert sum(isinstance(x, torch.nn.Conv2d) and x.kernel_size == (3, 3) for x in m.modules()) == 19
-    logits, f = m(torch.randn(2, 3, 96, 96), return_features=True)
-    assert logits.shape == (2, 2) and f.shape == (2, 256)
-    assert m.backbone.stages[-1](m.backbone.stages[2](m.backbone.stages[1](m.backbone.stages[0](
-        m.backbone.stem(torch.randn(1, 3, 224, 224)))))).shape == (1, 256, 7, 7)
-    assert target_layer(m) is m.backbone.stages[-1][-1]
-    small = Classifier(3, width=16, depths=[1, 1, 1, 1])
-    assert small.dim == 128 and small(torch.randn(2, 3, 64, 64)).shape == (2, 3)
-    blk = m.backbone.stages[0][0].eval()                           # blocks start as the identity
-    x = torch.rand(1, 32, 8, 8)
-    assert torch.allclose(blk(x), x)
-
-
-def test_skinnet_starts_from_random_weights_per_seed():
+def test_tiny_vit_and_every_layer_trains():
     from skincancer import runs
-    cfg = load_config("configs/skinnet.yaml")
-    def first_conv(seed):
-        runs.set_seed(seed)
-        return runs.build_model(cfg).backbone.stem[0].weight.detach().clone()
-    assert torch.equal(first_conv(0), first_conv(0)) and not torch.equal(first_conv(0), first_conv(1))
-
-
-def test_one_training_step_updates_every_layer():
     torch.manual_seed(0)
-    m = Classifier(4, width=16, depths=[1, 1, 1, 1]).train()
-    before = {n: p.detach().clone() for n, p in m.named_parameters()}
-    opt = torch.optim.AdamW(m.parameters(), lr=1e-2, weight_decay=0.0)
-    for _ in range(2):   # the second step moves the weights behind the zero-initialised block outputs
+    m = Classifier(4, arch="panderm_tiny", img_size=64).train()
+    assert m.dim == 64 and len(m.backbone.net.blocks) == 4
+    assert not m.backbone.net.pos_embed.requires_grad                  # fixed sin-cos position embedding
+    logits, f = m(torch.randn(2, 3, 64, 64), return_features=True)
+    assert logits.shape == (2, 4) and f.shape == (2, 64)
+    before = {n: p.detach().clone() for n, p in m.named_parameters() if p.requires_grad}
+    opt = torch.optim.AdamW([p for p in m.parameters() if p.requires_grad], lr=1e-2, weight_decay=0.0)
+    for _ in range(2):
         loss = torch.nn.functional.cross_entropy(m(torch.randn(8, 3, 64, 64)), torch.randint(0, 4, (8,)))
         opt.zero_grad()
         loss.backward()
         opt.step()
-    frozen = [n for n, p in m.named_parameters() if torch.equal(p, before[n])]
+    frozen = [n for n, p in m.named_parameters() if p.requires_grad and torch.equal(p, before[n])]
     assert not frozen, frozen
+    cfg = load_config("tests/configs/tiny_vit.yaml")
+
+    def first(seed):
+        runs.set_seed(seed)
+        return runs.build_model(cfg).backbone.net.patch_embed.proj.weight.detach().clone()
+    assert torch.equal(first(0), first(0)) and not torch.equal(first(0), first(1))   # random start, per seed
 
 
 def test_warmup_schedule_class_weights_and_augmentation():
@@ -266,7 +249,7 @@ def test_make_loader_limits_worker_thread_pools(monkeypatch):
     from skincancer import runs
     from skincancer.config import load_config
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-    cfg = load_config("configs/skinnet.yaml")
+    cfg = load_config("tests/configs/tiny_vit.yaml")
     cfg["train"]["num_workers"] = 2
     n = torch.get_num_threads()
     df = pd.DataFrame({"image_id": ["a"], "path": ["x.jpg"], cfg["data"]["label_col"]: ["cancer"]})
@@ -297,18 +280,13 @@ def test_milk10k_labels_follow_biopsy_and_label_map(tmp_path):
     assert lab[["milk10k_ISIC_3", "milk10k_ISIC_5"]].isna().all()   # actinic keratosis; not biopsied
 
 
-def test_skinnet_is_the_default_and_has_no_outside_weights():
+def test_weights_must_fit_the_network():
     from skincancer import runs
-    cfg = load_config("configs/skinnet.yaml")
-    assert runs.build_model(cfg).backbone.__class__ is SkinNet
-    cfg["model"].update(arch="resnet18")                                # removed 23 Nov 2026
-    with pytest.raises(ValueError):
-        runs.build_model(cfg, init_weights=False)
-    with pytest.raises(ValueError):
-        Classifier(2, pretrained=True)                                  # SkinNet has no outside weights
-    cfg["model"].update(arch="skinnet", weights="panderm")                # SkinNet takes no outside weights
-    with pytest.raises(ValueError):
-        runs.build_model(cfg)
+    cfg = load_config("tests/configs/tiny_vit.yaml")
+    for arch, weights in (("resnet18", "none"), ("panderm_tiny", "dermfm_zero"), ("panderm_large", "imagenet")):
+        cfg["model"].update(arch=arch, weights=weights)
+        with pytest.raises(ValueError):
+            runs.build_model(cfg, init_weights=False)
 
 
 def test_colour_augmentation_is_optional_and_changes_colour():
@@ -319,23 +297,13 @@ def test_colour_augmentation_is_optional_and_changes_colour():
     assert out.shape == (3, 64, 64) and torch.isfinite(out).all()
 
 
-def test_ddi_split_and_subset(tmp_path):
+def test_ddi_split():
     import pandas as pd
     from skincancer.data.make_splits import grouped_split
-    from skincancer.derive import make_subset
     df = pd.DataFrame({"group_id": [f"g{i}" for i in range(40)],
                        "s": ["cancer I-II", "not V-VI"] * 20})
     sp = grouped_split(df, ["ddi_train", "ddi_hold"], [0.5, 0.5], 0, df["s"])
     assert (sp == "ddi_train").sum() == 20 and pd.crosstab(sp, df["s"]).values.min() == 10   # halves, balanced
-    man = pd.DataFrame({"image_id": ["a", "b", "c"], "split": ["ddi_hold", "ddi_train", "ddi_hold"]})
-    man.to_csv(tmp_path / "m.csv", index=False)
-    for d in ("s0", "avg"):
-        (tmp_path / "runs/e" / d / "preds").mkdir(parents=True)
-        (tmp_path / "runs/e" / d / "config.yaml").write_text("name: e\n")
-        pd.DataFrame({"image_id": ["a", "b", "c"], "p_cancer": [.1, .2, .3]}).to_csv(
-            tmp_path / "runs/e" / d / "preds/ddi_test.csv", index=False)
-    out = make_subset("e", "ddi_test", "ddi_hold", str(tmp_path / "m.csv"), str(tmp_path / "runs"))
-    assert len(out) == 2 and list(pd.read_csv(out[0])["image_id"]) == ["a", "c"]
 
 
 def test_weight_average_includes_batch_norm_statistics():
@@ -374,12 +342,74 @@ def test_weight_average():
     assert again.steps == 2 and all(torch.equal(a, b) for a, b in zip(again.avg, ema.avg))
 
 
-def test_panderm_training_options_are_refused():
-    from skincancer import train
-    for key, val in (("layer_decay", 0.75), ("head_epochs", 3)):   # PanDerm's options (skittlegit/PanDerm)
-        with pytest.raises(ValueError, match=key):
-            train.main(["--config", "configs/skinnet.yaml", "--set", f"train.{key}={val}",
-                        "--set", "name=never_written"])
+def test_layer_decay_and_head_only_epochs():
+    from skincancer import runs
+    from skincancer.train import make_scheduler, param_groups
+    cfg = load_config("tests/configs/tiny_vit.yaml")
+    m = runs.build_model(cfg)
+    plain = param_groups(m, 1e-3)
+    assert len(plain) == 2 and plain[0]["head"] and plain[1]["lr"] == 1e-3
+    groups = param_groups(m, 1e-4, 0.75)
+    assert len(groups) == 7                                            # head, embedding, 4 blocks, final norm
+    assert groups[0]["head"] and groups[-1]["lr"] == pytest.approx(1e-4)
+    assert groups[1]["lr"] == pytest.approx(1e-4 * 0.75 ** 5) and groups[2]["lr"] == pytest.approx(1e-4 * 0.75 ** 4)
+    n = sum(p.numel() for g in groups for p in g["params"])
+    assert n == sum(p.numel() for p in m.parameters() if p.requires_grad)   # every trained parameter, once
+    opt = torch.optim.AdamW(groups, lr=1e-4)
+    sched = make_scheduler(opt, epochs=7, warmup=2, head_epochs=3, head_lr=1e-3)
+    seen = []
+    for _ in range(7):
+        seen.append((opt.param_groups[0]["lr"], opt.param_groups[-1]["lr"]))
+        opt.step()
+        sched.step()
+    assert seen[:3] == [pytest.approx((1e-3, 0.0))] * 3                # head alone first
+    assert seen[3] == pytest.approx((5e-5, 5e-5)) and seen[4] == pytest.approx((1e-4, 1e-4))
+    assert seen[5][1] == pytest.approx(1e-4) and 0 < seen[6][1] < 1e-4   # then the cosine, as without head epochs
+
+
+def test_partial_fine_tuning_trains_only_the_top_blocks():
+    from skincancer import runs
+    from skincancer.train import param_groups
+    cfg = load_config("tests/configs/tiny_vit.yaml")
+    cfg["model"]["train_blocks"] = 1
+    m = runs.build_model(cfg)
+    net = m.backbone.net
+    trained = {n for n, p in net.named_parameters() if p.requires_grad}
+    assert trained and all(n.startswith(("blocks.3.", "norm.")) for n in trained)   # top block of 4 and the final norm
+    assert all(p.requires_grad for p in m.head.parameters())
+    groups = param_groups(m, 1e-4, 0.75)
+    assert len(groups) == 3                                            # head, block 3, final norm
+    assert sum(p.numel() for g in groups for p in g["params"]) == sum(p.numel() for p in m.parameters() if p.requires_grad)
+    m.train()
+    m(torch.randn(2, 3, 64, 64)).sum().backward()
+    assert net.patch_embed.proj.weight.grad is None and net.blocks[2].mlp.fc1.weight.grad is None
+    assert net.blocks[3].mlp.fc1.weight.grad is not None
+    cfg["model"]["train_blocks"] = 0                                   # the head and final norm only
+    assert {n for n, p in runs.build_model(cfg).backbone.net.named_parameters() if p.requires_grad} <= {"norm.weight", "norm.bias"}
+    cfg["model"]["train_blocks"] = 5
+    with pytest.raises(ValueError):
+        runs.build_model(cfg)
+
+
+def test_vit_sizes_drop_path_resolution_and_dermfm_zero_weights():
+    from pathlib import Path
+    from skincancer import runs
+    from skincancer.models import DERMFM_ZERO_WEIGHTS, PanDermViT
+    cfg = load_config("tests/configs/tiny_vit.yaml")
+    cfg["model"]["drop_path"] = 0.2
+    dp = runs.build_model(cfg)
+    assert dp.backbone.net.blocks[-1].drop_path1.drop_prob == pytest.approx(0.2)
+    cfg["data"]["img_size"] = 96                                        # another input size: a 6 x 6 grid
+    m96 = runs.build_model(cfg)
+    assert m96.backbone.net.pos_embed.shape == (1, 37, 64) and m96(torch.randn(1, 3, 96, 96)).shape == (1, 2)
+    big = PanDermViT(pretrained=False)                                  # DermFM-Zero's ViT-L/16 layout
+    assert big.num_features == 1024 and len(big.net.blocks) == 24
+    with pytest.raises(ValueError):
+        PanDermViT(pretrained=True, size="tiny")                        # only the ViT-L has weights
+    if Path(DERMFM_ZERO_WEIGHTS).exists():                              # gated and local, never in git
+        sd = torch.load(DERMFM_ZERO_WEIGHTS, map_location="cpu", weights_only=True)
+        loaded = PanDermViT(pretrained=True).net.state_dict()
+        assert all(torch.equal(loaded[k], v) for k, v in sd.items())
 
 
 def test_isic2019_labels_and_one_image_per_lesion(tmp_path, monkeypatch):
@@ -458,8 +488,8 @@ def test_derm1m_rashes_matched_by_source_and_tone():
 
 def test_model_folders_by_name():
     from skincancer.paths import exp_dir, results_dir
-    assert exp_dir("skinnet").as_posix() == "runs/skinnet"
-    assert exp_dir("tiny", "r").as_posix() == "r/tiny" and results_dir("skinnet-c5", "r").as_posix() == "r/skinnet-c5"
+    assert exp_dir("panderm").as_posix() == "runs/panderm"
+    assert exp_dir("tiny", "r").as_posix() == "r/tiny" and results_dir("panderm-c1", "r").as_posix() == "r/panderm-c1"
 
 
 def test_derm1m_test_is_test_only():
@@ -484,41 +514,87 @@ def test_step1_gate(tmp_path):
     assert not gate.verdict(log(mixed))[0] and gate.verdict(log(mixed), "guard")[0]
     worse = up[:3] + [("ddi_val", "auc", -0.05, "yes")]                         # a supported loss
     assert not gate.verdict(log(worse), "guard")[0]
+    unseen = [("val", "source_auc", -0.03, "yes"), ("midas_val", "auc", 0.01, "no"), ("ddi_val", "auc", -0.01, "no")]
+    assert gate.verdict(log(unseen), "unseen")[0]                                # val does not count here
 
 
-def test_mixing_targets_and_soft_cross_entropy():
-    from skincancer.regularize import mix_batch, soft_cross_entropy
-    torch.manual_seed(0)
-    x, y = torch.rand(8, 3, 32, 32), torch.tensor([0, 1] * 4)
-    for kw in ({"mixup": 0.4}, {"cutmix": 1.0}, {"mixup": 0.4, "cutmix": 1.0}):
-        xm, t = mix_batch(x, y, 2, **kw)
-        assert xm.shape == x.shape and torch.allclose(t.sum(1), torch.ones(8))
-    xm, t = mix_batch(x, y, 2)                                                # nothing on: unchanged, one-hot
-    assert xm is x and torch.equal(t, torch.nn.functional.one_hot(y, 2).float())
-    logits = torch.randn(8, 2)
-    ref = torch.nn.CrossEntropyLoss(label_smoothing=0.1)(logits, y)
-    assert torch.allclose(soft_cross_entropy(logits, t, 0.1), ref, atol=1e-6)
+def test_blend_averages_two_models_and_guards_test_sets(tmp_path):
+    import pandas as pd
+    from skincancer.derive import make_blend
+    for exp, p in (("panderm-a", [.2, .4]), ("panderm-b", [.6, .0])):
+        d = tmp_path / "runs" / exp / "avg"
+        (d / "preds").mkdir(parents=True)
+        (d / "config.yaml").write_text("name: x\ndata:\n  label_col: label_cancer\n")
+        for split in ("val", "ddi_hold"):
+            pd.DataFrame({"image_id": ["u", "v"], "p_not_cancer": [1 - x for x in p],
+                          "p_cancer": p}).to_csv(d / f"preds/{split}.csv", index=False)
+    runs_dir, ledger = str(tmp_path / "runs"), tmp_path / "ledger.csv"
+    out = make_blend(["panderm-a", "panderm-b"], "panderm-k", ["val"], runs_dir, ledger=ledger)
+    assert pd.read_csv(out / "preds/val.csv")["p_cancer"].round(6).tolist() == [0.4, 0.2]
+    with pytest.raises(SystemExit):                                             # a test set needs --final
+        make_blend(["panderm-a", "panderm-b"], "panderm-k", ["ddi_hold"], runs_dir, ledger=ledger)
+    make_blend(["panderm-a", "panderm-b"], "panderm-k", ["ddi_hold"], runs_dir, final=True, ledger=ledger)
+    with pytest.raises(SystemExit):                                             # and is looked at once
+        make_blend(["panderm-a", "panderm-b"], "panderm-k", ["ddi_hold"], runs_dir, final=True, ledger=ledger)
 
 
-def test_mixstyle_only_in_training_and_keeps_shape():
-    from skincancer.regularize import MixStyle
-    torch.manual_seed(0)
-    ms = MixStyle(p=1.0, alpha=0.1)
-    x = torch.randn(6, 4, 8, 8) * torch.arange(1, 7).view(6, 1, 1, 1)     # different style per image
-    ms.eval()
-    assert ms(x) is x
-    ms.train()
-    out = ms(x)
-    assert out.shape == x.shape and not torch.allclose(out, x)
-    m = SkinNet(8, [1, 1, 1, 1], mixstyle={"stages": [0, 1]})
-    assert m.mixstyle is not None and len(list(m.parameters())) == len(list(SkinNet(8, [1, 1, 1, 1]).parameters()))
+
+def test_extra_set_split_by_patient_60_20_20():
+    """DDI-2-style split (section 12): by patient, stratified by cancer x skin type, near-duplicates
+    of a validation / test image excluded and of a training image kept in training."""
+    import numpy as np
+    import pandas as pd
+    from skincancer.data.split_extra import SETS, split_set
+    rng = np.random.default_rng(0)
+    n = 600
+    df = pd.DataFrame({"image_id": [f"i{k}" for k in range(n)], "group_id": [f"p{k // 2}" for k in range(n)],
+                       "label_cancer": rng.choice(["cancer", "not_cancer"], n, p=[0.15, 0.85]),
+                       "fst_bucket": rng.choice(["I-III", "IV", None], n)})
+    dup_eval, dup_train = np.zeros(n, bool), np.zeros(n, bool)
+    dup_eval[:2], dup_train[2:4] = True, True
+    names, _, strata = SETS["ddi2"]
+    out = split_set(df, names, [0.6, 0.2, 0.2], 2026, dup_eval, dup_train, strata)
+    assert list(out["split"][:2]) == ["excluded"] * 2 and list(out["split"][2:4]) == ["train_extra"] * 2
+    share = out["split"].value_counts(normalize=True)
+    assert abs(share["train_extra"] - 0.6) < 0.03 and abs(share["ddi_val"] - 0.2) < 0.03 and abs(share["ddi_hold"] - 0.2) < 0.03
+    assert pd.DataFrame({"g": df["group_id"], "s": out["split"]}).groupby("g")["s"].nunique().max() == 1
+
+
+def test_new_validation_parts_are_not_test_only():
+    from skincancer.runs import is_test_only
+    assert not is_test_only("derm1m_val") and not is_test_only("ddi_val") and is_test_only("ddi_hold")
+
+
+def test_skinnet_student_is_skinnet_from_random_weights():
+    """The new base model skinnet (DECISIONS.md, section 19): SkinNet's network, 2.8M parameters, no
+    outside weights, distilled from PanDerm; skinnet-noteacher is the same without the teacher."""
+    from skincancer import runs
+    from skincancer.models import SkinNet
+    cfg = load_config("configs/skinnet.yaml")
+    m = runs.build_model(cfg)
+    assert isinstance(m.backbone, SkinNet) and m.dim == 256
+    assert 2.7e6 < sum(p.numel() for p in m.parameters()) < 2.9e6
+    assert m(torch.randn(2, 3, 64, 64)).shape == (2, 2)
+    blk = m.backbone.stages[0][0].eval()                                 # blocks start as the identity
+    x = torch.rand(1, 32, 8, 8)
+    assert torch.allclose(blk(x), x)
+    for key, value in (("weights", "dermfm_zero"), ("grad_checkpointing", True), ("drop_path", 0.1)):
+        bad = load_config("configs/skinnet.yaml")
+        bad["model"][key] = value
+        with pytest.raises(ValueError):
+            runs.build_model(bad)
+    assert cfg["train"]["kd"]["weight"] == 0.5 and len(cfg["train"]["kd"]["teacher"]) == 3
+    control = load_config("configs/skinnet-noteacher.yaml")             # one difference: the teacher
+    assert control["train"]["kd"] is None and control["name"] == "skinnet-noteacher"
+    assert {k: v for k, v in control["train"].items() if k != "kd"} == {k: v for k, v in cfg["train"].items() if k != "kd"}
+    assert control["model"] == cfg["model"] and control["data"] == cfg["data"] and control["eval"] == cfg["eval"]
 
 
 def test_sam_step_moves_weights_and_restores_batch_norm_once():
     from skincancer.regularize import sam_step
     import contextlib
     torch.manual_seed(0)
-    m = Classifier(2, width=8, depths=[1, 1, 1, 1])
+    m = Classifier(2, arch="skinnet", width=8, depths=[1, 1, 1, 1])
     opt = torch.optim.SGD(m.parameters(), lr=0.1)
     scaler = torch.amp.GradScaler("cpu", enabled=False)
     x, y = torch.rand(4, 3, 32, 32), torch.tensor([0, 1, 0, 1])
@@ -526,8 +602,63 @@ def test_sam_step_moves_weights_and_restores_batch_norm_once():
     before = [p.detach().clone() for p in m.parameters()]
     n_before = int(bn.num_batches_tracked)
     m.train()
-    out, loss = sam_step(m, lambda mm: (mm(x), torch.nn.functional.cross_entropy(mm(x), y)), opt, scaler, 0.05,
-                         contextlib.nullcontext)
+    out, loss = sam_step(m, lambda mm: (lambda o: (o, torch.nn.functional.cross_entropy(o, y)))(mm(x)), opt, scaler,
+                         0.05, contextlib.nullcontext)
     assert out.shape == (4, 2) and torch.isfinite(loss)
     assert any(not torch.equal(a, b) for a, b in zip(before, m.parameters()))   # a step was taken
     assert bn.momentum == 0.1                                                    # momentum restored
+    assert int(bn.num_batches_tracked) - n_before == 2                           # both passes counted, ...
+    # ... but the second pass, at momentum 0, left the running statistics as the first pass set them
+
+
+def test_distill_loss():
+    from skincancer.regularize import distill_loss
+    F = torch.nn.functional
+    torch.manual_seed(0)
+    logits, y = torch.randn(8, 2), torch.randint(0, 2, (8,))
+    ce = F.cross_entropy(logits, y)
+    # a teacher that is certain of the labels: the teacher's half is the labels' cross-entropy
+    assert distill_loss(logits, ce, F.one_hot(y, 2).float(), 1.0) == pytest.approx(ce.item(), abs=1e-5)
+    # a teacher that agrees with the student adds nothing
+    same = torch.softmax(logits, 1)
+    assert distill_loss(logits, ce, same, 0.5) == pytest.approx(0.5 * ce.item(), abs=1e-6)
+    # at temperature T the student is softened by T and the teacher's part scaled by T^2
+    T, pt = 2.0, torch.softmax(torch.randn(8, 2), 1)
+    kl = F.kl_div(F.log_softmax(logits / T, 1), pt, reduction="batchmean")
+    assert distill_loss(logits, ce, pt, 0.5, T) == pytest.approx(0.5 * ce.item() + 0.5 * T * T * kl.item(), abs=1e-5)
+
+
+def test_teacher_sees_the_students_pixels_and_averages_its_runs(tmp_path):
+    """SkinNet-KD's teacher (section 19): the student's normalisation undone, the teacher's applied;
+    the runs' probabilities averaged; frozen; refuses runs that do not fit the student."""
+    import yaml
+    from skincancer import runs
+    from skincancer.distill import Teacher
+    student = load_config("configs/skinnet-noteacher.yaml")
+    student["data"]["img_size"] = 64
+    dirs = []
+    for s in (0, 1):
+        cfg = load_config("tests/configs/tiny_vit.yaml")
+        cfg["data"]["norm"] = "half"
+        torch.manual_seed(s)
+        d = tmp_path / f"s{s}"
+        d.mkdir()
+        (d / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        torch.save(runs.build_model(cfg).state_dict(), d / "best.pt")
+        dirs.append(str(d))
+    t = Teacher(dirs, student, torch.device("cpu"))
+    assert all(not p.requires_grad for m in t.models for p in m.parameters()) and not t.models[0].training
+    raw = torch.rand(3, 3, 64, 64)                                       # pixels in [0, 1]
+    mean, std = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+    from skincancer.data.dataset import NORMS
+    assert torch.allclose(mean.flatten(), torch.tensor(NORMS["imagenet"][0])) and torch.allclose(std.flatten(), torch.tensor(NORMS["imagenet"][1]))
+    x = (raw - mean) / std                                                # as the student's loader gives it
+    assert torch.allclose(t.to_teacher(x), (raw - 0.5) / 0.5, atol=1e-5)  # as DermFM-Zero's loader would
+    p = t(x)
+    expected = torch.stack([torch.softmax(m((raw - 0.5) / 0.5), 1) for m in t.models]).mean(0)
+    assert p.shape == (3, 2) and torch.allclose(p.sum(1), torch.ones(3)) and torch.allclose(p, expected, atol=1e-5)
+    wrong = dict(student, data=dict(student["data"], img_size=96))
+    with pytest.raises(ValueError, match="px"):
+        Teacher(dirs, wrong, torch.device("cpu"))
+    with pytest.raises(ValueError):
+        Teacher([], student, torch.device("cpu"))

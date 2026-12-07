@@ -25,26 +25,30 @@ from .paths import results_dir as results_dir_of
 EVAL_SETS = {
     "val": ("binary", ["dataset", "label_fine"]),
     "test": ("binary", ["dataset", "label_fine"]),
-    "ddi_test": ("binary", []),                   # biopsy-proven, Stanford (all of DDI; before 20 Nov)
-    "ddi_hold": ("binary", []),                   # DDI's held-out half once ddi_train exists (section 25)
-    "ddi_val": ("binary", []),                    # DDI validation, a quarter of DDI (section 26)
+    "ddi_test": ("binary", []),                   # all of DDI, before it was split (no current model scores it)
+    "ddi_hold": ("binary", ["dataset"]),          # DDI and DDI-2's test fifths, test only (DECISIONS.md, section 12)
+    "ddi_val": ("binary", ["dataset"]),           # DDI and DDI-2's validation fifths
     "midas_val": ("binary", ["label_fine"]),      # outside validation: never trained on, used to choose models
     "midas_test": ("binary", ["label_fine"]),     # biopsy-proven clinical photos, Stanford
+    "milk10k_val": ("binary", ["label_fine"]),    # MILK10k's validation fifth (DECISIONS.md, section 10)
+    "milk10k_test": ("binary", ["label_fine"]),   # MILK10k's test fifth, test only
     "dermacon_test": ("binary", ["label_fine"]),  # Indian tumours
     "ak_side": ("rates", []),                     # precancerous: neither class
     "dermacon_other": ("rates", []),              # Indian clinic images that are not cancer
-    # outside test sets never trained on (section 27; data/external.csv)
+    # outside test sets never trained on (data/external.csv)
     "ext_hiba": ("binary", ["label_fine"]), "ext_mednode": ("binary", ["label_fine"]),
     "ext_mcrsl": ("binary", ["label_fine"]), "ext_derm7pt": ("binary", ["label_fine"]),
     "ext_asan": ("binary", ["label_fine"]), "ext_isic2019": ("binary", ["label_fine"]),
-    # Derm1M's held-back mycosis fungoides photos and look-alike rashes (section 29)
+    # Derm1M's mycosis fungoides photos and look-alike rashes: validation and test fifths (section 12)
+    "derm1m_val": ("binary", ["tone", "source"]),
     "derm1m_test": ("binary", ["tone", "source"]),
 }
 # Cancers and the benign tumours that resemble them: the hard part of the task.
 HARD_TYPES = {"bcc", "scc", "mel", "rare_cancer", "benign"}
 MIN_SUBGROUP = 10
-OP_SENSITIVITY = 0.90   # operating point: threshold fixed on OP_SPLIT, applied to every set
-OP_SPLIT = "val"
+OP_SENSITIVITY = 0.90   # operating point: threshold fixed on the op splits, applied to every set
+OP_SPLITS = ["val"]     # default; the base model sets eval.op_splits (DECISIONS.md, sections 6 and 15)
+OP_WEIGHTING = "pooled"  # or "per_set": each op split's sensitivity counts equally (eval.op_weighting)
 
 
 def scored_dirs(exp_dir: Path) -> list[Path]:
@@ -134,13 +138,27 @@ def evaluate(exp: str, runs_dir="runs", results_dir="results", manifest_path=Non
     from .runs import read_manifest
     manifest = read_manifest(manifest_path or cfg.get("manifest", "data/manifest.csv"))
 
-    # Per-seed threshold on P(malignant) that catches OP_SENSITIVITY of the cancers in OP_SPLIT.
-    thresholds = {}
-    seeds, frames = load_preds(edir, OP_SPLIT)
+    # Per-seed threshold on P(malignant) that catches OP_SENSITIVITY of the cancers in the op
+    # splits (eval.op_splits): sets the model has not seen in pretraining. Pooled, every cancer
+    # counts once; per_set, each split's sensitivity counts equally (DECISIONS.md, sections 6 and 15).
+    op_splits = cfg.get("eval", {}).get("op_splits") or OP_SPLITS
+    weighting = cfg.get("eval", {}).get("op_weighting", OP_WEIGHTING)
+    if weighting not in ("pooled", "per_set"):
+        raise ValueError(f"unknown eval.op_weighting {weighting!r}")
     yb = manifest.set_index("image_id")["label_binary"]
-    for seed, f in zip(seeds, frames):
-        thresholds[seed] = M.sensitivity_threshold(yb.loc[f["image_id"]].to_numpy(),
-                                                   M.p_malignant(f[cols].to_numpy(), classes), OP_SENSITIVITY)
+    per_seed: dict[int, list] = {}
+    for split in op_splits:
+        for seed, f in zip(*load_preds(edir, split)):
+            y = yb.loc[f["image_id"]].to_numpy()
+            ok = ~pd.isna(y)
+            per_seed.setdefault(seed, []).append((y[ok].astype(float), M.p_malignant(f[cols].to_numpy()[ok], classes)))
+    thresholds = {}
+    for seed, sets in per_seed.items():
+        if weighting == "per_set":
+            thresholds[seed] = M.sensitivity_threshold_per_set(sets, OP_SENSITIVITY)
+        else:
+            thresholds[seed] = M.sensitivity_threshold(np.concatenate([y for y, _ in sets]),
+                                                       np.concatenate([p for _, p in sets]), OP_SENSITIVITY)
     rows = []
     for split in splits or EVAL_SETS:
         seeds, frames = load_preds(edir, split)

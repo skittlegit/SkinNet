@@ -1,25 +1,18 @@
-"""Make a new model out of finished runs without retraining.
+"""New models out of finished runs, without retraining.
 
-    # seed average: one prediction per image, the mean of the seeds' probabilities.
-    # Written to runs/<exp>/avg/, next to the seeds; evaluate and compare then use it.
-    python -m skincancer.derive ensemble --exp skinnet-c2 --splits val midas_val
-    # test-time flips for a model trained without them: the same weights under a new name,
-    # predicting on the image and its mirror images (this is how checkpoint 1-TTA was made)
-    python -m skincancer.derive tta --exp skinnet-c1 --name skinnet-c1-tta
-    # a model scored on all of DDI before it was split (section 25): its predictions on the
-    # held-out half, cut from the ones it already has. Not a new look: no image is scored again.
-    python -m skincancer.derive subset --exp skinnet-c3 --source ddi_test --splits ddi_hold
+    # seed average: one prediction per image, the mean of the seeds' probabilities, written to
+    # runs/<exp>/avg/ next to the seeds; evaluate and compare then use it
+    python -m skincancer.derive ensemble --exp skinnet --splits val midas_val ddi_val
+    # two finished models averaged with equal weights: the mean of their seed averages,
+    # written to runs/<name>/avg/
+    python -m skincancer.derive blend --exps skinnet skinnet-idea-a --name skinnet-idea-b --splits val
 
-`tta` writes runs/<name>/s<seed>/ with the weights and a config that has eval.tta on; score it
-with `predict` as usual. A config with `eval.tta: true` needs no such step. `ensemble` writes
-runs/<name>/avg/preds/<split>.csv from the seeds' prediction files (--name defaults to --exp).
 Averaging predictions on a test-only set is a new look at that set: it needs --final and is
 recorded in the ledger like any other.
 """
 from __future__ import annotations
 
 import argparse
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -30,22 +23,6 @@ from .labels import CLASSES
 from .predict import LEDGER, append_ledger, check_ledger
 from .runs import is_test_only, read_manifest
 from .paths import exp_dir
-
-
-def make_tta(exp: str, name: str, runs_dir: str = "runs") -> list[Path]:
-    out = []
-    for sdir in sorted(exp_dir(exp, runs_dir).glob("s[0-9]*")):
-        dst = exp_dir(name, runs_dir) / sdir.name
-        dst.mkdir(parents=True, exist_ok=True)
-        cfg = yaml.safe_load((sdir / "config.yaml").read_text(encoding="utf-8"))
-        cfg["name"] = name
-        cfg["eval"]["tta"] = True
-        (dst / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-        for f in ("best.pt", "summary.json", "history.csv"):
-            if (sdir / f).exists():
-                shutil.copy(sdir / f, dst / f)
-        out.append(dst)
-    return out
 
 
 def make_ensemble(exp: str, name: str | None, splits: list[str], runs_dir: str = "runs", final: bool = False,
@@ -83,56 +60,67 @@ def make_ensemble(exp: str, name: str | None, splits: list[str], runs_dir: str =
     return dst
 
 
-def make_subset(exp: str, source: str, split: str, manifest_path: str = "data/manifest.csv",
-                runs_dir: str = "runs") -> list[Path]:
-    """preds/<split>.csv for every scored folder of `exp` (seeds and average), cut from its
-    preds/<source>.csv. Every image of `split` must already be in `source`'s predictions."""
-    manifest = read_manifest(manifest_path)
-    ids = set(manifest.loc[manifest["split"] == split, "image_id"])
-    if not ids:
-        raise SystemExit(f"no images in split {split!r}")
-    out = []
-    root = exp_dir(exp, runs_dir)
-    for sdir in [*sorted(root.glob("s[0-9]*")), root / "avg"]:
-        src = sdir / "preds" / f"{source}.csv"
-        if not src.exists():
-            continue
-        df = pd.read_csv(src)
-        missing = ids - set(df["image_id"])
-        if missing:
-            raise SystemExit(f"{src}: {len(missing)} images of {split} were never scored here")
-        dst = sdir / "preds" / f"{split}.csv"
-        df[df["image_id"].isin(ids)].to_csv(dst, index=False)
-        out.append(dst)
-    if not out:
-        raise SystemExit(f"{exp}: no predictions on {source}")
-    return out
+def make_blend(exps: list[str], name: str, splits: list[str], runs_dir: str = "runs", final: bool = False,
+               force: bool = False, ledger: Path = LEDGER) -> Path:
+    """The mean of finished models' seed averages (their avg/preds), equal weights, written to
+    runs/<name>/avg/ . Like `ensemble`, averaging on a
+    test-only set is a new look: it needs --final and goes in the ledger."""
+    if len(exps) < 2:
+        raise SystemExit("blend needs two or more models")
+    src = [exp_dir(e, runs_dir) / "avg" for e in exps]
+    for s in src:
+        if not (s / "config.yaml").exists():
+            raise FileNotFoundError(f"{s}: no seed average (run `derive ensemble` first)")
+    dst = exp_dir(name, runs_dir) / "avg"
+    test_only = [s for s in splits if is_test_only(s)]
+    if test_only and not final:
+        raise SystemExit(f"{test_only} are test-only: pass --final (scored once per model)")
+    if final:
+        check_ledger(dst.as_posix(), test_only, force, ledger)
+    cfgs = [yaml.safe_load((s / "config.yaml").read_text(encoding="utf-8")) for s in src]
+    label_col = cfgs[0]["data"]["label_col"]
+    if any(c["data"]["label_col"] != label_col for c in cfgs):
+        raise SystemExit("blend: the models predict different label sets")
+    cols = [f"p_{c}" for c in CLASSES[label_col]]
+    cfg = dict(cfgs[0], name=name, seed=0, blend_of=[s.as_posix() for s in src])
+    cfg.pop("ensemble_of", None)
+    (dst / "preds").mkdir(parents=True, exist_ok=True)
+    (dst / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    for split in splits:
+        frames = [pd.read_csv(s / "preds" / f"{split}.csv") for s in src]
+        ids = frames[0]["image_id"]
+        for f in frames[1:]:
+            assert set(f["image_id"]) == set(ids), f"{split}: the models scored different images"
+        P = np.mean([f.set_index("image_id").loc[ids, cols].to_numpy() for f in frames], axis=0)
+        out = pd.DataFrame(P, columns=cols)
+        out.insert(0, "image_id", ids.to_numpy())
+        out.insert(1, "exp", name)
+        out.insert(2, "seed", 0)
+        out.to_csv(dst / "preds" / f"{split}.csv", index=False)
+    if final and not force:
+        append_ledger(dst.as_posix(), test_only, ledger)
+    return dst
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["tta", "ensemble", "subset"])
-    ap.add_argument("--exp", required=True, help="finished experiment to derive from")
+    ap.add_argument("what", choices=["ensemble", "blend"])
+    ap.add_argument("--exp", help="ensemble: the finished model whose seeds are averaged")
+    ap.add_argument("--exps", nargs="+", help="blend only: the finished models to average")
     ap.add_argument("--name", help="name of the derived experiment (ensemble: defaults to --exp)")
-    ap.add_argument("--splits", nargs="+", default=["val"], help="ensemble only")
-    ap.add_argument("--final", action="store_true", help="ensemble only: required for test-only sets")
-    ap.add_argument("--force", action="store_true", help="ensemble only: rebuild sets the ledger already lists")
-    ap.add_argument("--source", help="subset only: the split whose predictions are cut down to --splits")
+    ap.add_argument("--splits", nargs="+", default=["val"])
+    ap.add_argument("--final", action="store_true", help="ensemble, blend: required for test-only sets")
+    ap.add_argument("--force", action="store_true", help="ensemble, blend: rebuild sets the ledger already lists")
     ap.add_argument("--runs-dir", default="runs")
     args = ap.parse_args(argv)
-    if args.what == "tta":
-        if not args.name:
-            ap.error("tta needs --name")
-        for d in make_tta(args.exp, args.name, args.runs_dir):
-            print(f"wrote {d}")
-    elif args.what == "subset":
-        if not args.source:
-            ap.error("subset needs --source")
-        for split in args.splits:
-            for d in make_subset(args.exp, args.source, split, runs_dir=args.runs_dir):
-                print(f"wrote {d}")
-    else:
-        print(f"wrote {make_ensemble(args.exp, args.name, args.splits, args.runs_dir, args.final, args.force)}")
+    if args.what == "blend":
+        if not (args.exps and args.name):
+            ap.error("blend needs --exps and --name")
+        print(f"wrote {make_blend(args.exps, args.name, args.splits, args.runs_dir, args.final, args.force)}")
+        return
+    if not args.exp:
+        ap.error("ensemble needs --exp")
+    print(f"wrote {make_ensemble(args.exp, args.name, args.splits, args.runs_dir, args.final, args.force)}")
 
 
 if __name__ == "__main__":

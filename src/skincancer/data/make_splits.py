@@ -3,13 +3,13 @@
     python -m skincancer.data.make_splits
 
 Pools: main = every Fitzpatrick17k and PAD-UFES-20 image labelled cancer or not cancer,
-split into train / val / test; ak_side = actinic keratoses; ddi_test / dermacon_test /
-dermacon_other = test-only datasets; MIDAS is split by patient into midas_train (may be
-added to training), midas_val (never trained on; used to choose between models) and
-midas_test. DDI (since 20 Nov 2026, DECISIONS.md section 25) is split by near-duplicate group
-into ddi_train (may be added to training) and ddi_hold (test only), stratified by cancer x
-skin type; since 22 Nov (section 26) ddi_train is split again, the same way, into ddi_train and
-ddi_val (never trained on by the ideas that use it; step 1), and ddi_hold is unchanged. A near-duplicate group that touches a test-only set loses its trainable members.
+split into train / val / test; ak_side = actinic keratoses; dermacon_test / dermacon_other =
+test-only; MIDAS is split by patient into midas_train, midas_val (never trained on; used to
+choose between models) and midas_test. DDI has no patient IDs and is split by near-duplicate
+group into ddi_train and ddi_hold (test only), stratified by cancer x skin type; ddi_train is
+then split again, the same way, into ddi_train and ddi_val. Every dataset trained on is split
+60 / 20 / 20 (configs/data.yaml, splits; DECISIONS.md, section 10). A near-duplicate group that
+touches a test-only set loses its trainable members.
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def make(manifest: pd.DataFrame, cfg: dict, groups: pd.DataFrame | None = None):
         strata = df.loc[ddi, "label_cancer"].fillna("none") + " " + df.loc[ddi, "fst_bucket"].fillna("none")
         df.loc[ddi, "split"] = grouped_split(df[ddi], ["ddi_train", "ddi_hold"], sp["ddi"], sp["seed"], strata)
         half = df["split"] == "ddi_train"
-        if sp.get("ddi_val"):             # section 26: the trainable half split again; ddi_hold is not touched
+        if sp.get("ddi_val"):             # the trainable half split again; ddi_hold is not touched
             strata = df.loc[half, "label_cancer"].fillna("none") + " " + df.loc[half, "fst_bucket"].fillna("none")
             df.loc[half, "split"] = grouped_split(df[half], ["ddi_train", "ddi_val"], sp["ddi_val"], sp["seed"], strata)
     return df.drop(columns="pool")

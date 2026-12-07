@@ -1,11 +1,10 @@
-"""Training-time regularisers for SkinNet's from-scratch training (DECISIONS.md, section 32).
+"""Training-time regularisers.
 
-- mix_batch: mixup or CutMix on a batch, with soft targets (Zhang et al. 2018; Yun et al. 2019).
-- soft_cross_entropy: cross-entropy against soft targets, with label smoothing.
-- MixStyle: mixes the per-image channel statistics of early feature maps (Zhou et al., ICLR 2021),
-  so the network cannot rely on a photo's colour and contrast style, which differs by hospital.
-- sam_step: one sharpness-aware minimisation step (Foret et al., ICLR 2021): the gradient is
-  taken at the worst nearby weights, which favours flat minima that hold up on new hospitals.
+- mix_batch, soft_cross_entropy: mixup and CutMix with soft targets (Zhang et al. 2018; Yun et al.
+  2019), as in PanDerm's own fine-tuning recipe (idea PE, DECISIONS.md, section 16).
+- sam_step: one sharpness-aware minimisation step (Foret et al., ICLR 2021), for SkinNet
+  (section 19), as in the old SkinNet series (tag old-skinnet-final).
+- distill_loss: SkinNet's loss with its teacher (section 19).
 
 Every random draw uses torch's generator, so seeded runs repeat exactly.
 """
@@ -54,23 +53,15 @@ def soft_cross_entropy(logits: torch.Tensor, target: torch.Tensor, smoothing: fl
     return -(target * F.log_softmax(logits.float(), 1)).sum(1).mean()
 
 
-class MixStyle(nn.Module):
-    """In training, with probability p, each image's feature statistics (channel mean and
-    standard deviation) are mixed with another image's, weight drawn from Beta(alpha, alpha).
-    Identity at evaluation; no parameters, so saved weights are unaffected."""
-
-    def __init__(self, p: float = 0.5, alpha: float = 0.1, eps: float = 1e-6):
-        super().__init__()
-        self.p, self.alpha, self.eps = p, alpha, eps
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if not self.training or x.size(0) < 2 or torch.rand(1).item() >= self.p:
-            return x
-        mu = x.mean((2, 3), keepdim=True).detach()
-        sig = (x.var((2, 3), keepdim=True) + self.eps).sqrt().detach()
-        lam = torch.distributions.Beta(self.alpha, self.alpha).sample((x.size(0), 1, 1, 1)).to(x)
-        perm = torch.randperm(x.size(0), device=x.device)
-        return (x - mu) / sig * (lam * sig + (1 - lam) * sig[perm]) + lam * mu + (1 - lam) * mu[perm]
+def distill_loss(logits: torch.Tensor, label_loss: torch.Tensor, p_teacher: torch.Tensor, weight: float,
+                 temperature: float = 1.0) -> torch.Tensor:
+    """(1 - weight) * label_loss + weight * T^2 * KL(teacher || student at temperature T).
+    p_teacher: the teacher's probabilities at temperature T (rows sum to 1). The T^2 keeps the
+    teacher's share of the gradient the same size whatever T (Hinton et al. 2015)."""
+    log_ps = F.log_softmax(logits.float() / temperature, 1)
+    pt = p_teacher.float()
+    kl = (pt * (torch.log(pt.clamp_min(1e-8)) - log_ps)).sum(1).mean()
+    return (1 - weight) * label_loss + weight * temperature ** 2 * kl
 
 
 def sam_step(model: nn.Module, loss_of, opt, scaler, rho: float, autocast) -> tuple[torch.Tensor, torch.Tensor]:
