@@ -7,6 +7,7 @@ The rules this project runs by. The code enforces them. New decisions are added 
 - [Sections 1 to 18: the teacher's rules](#sections-1-to-18-the-teachers-rules)
 - [19. A fresh start: SkinNet distilled from DermFM (7 Dec 2026)](#19-a-fresh-start-skinnet-distilled-from-dermfm-7-dec-2026)
 - [20. Results: distilling helps; `skinnet` kept (9 Dec 2026)](#20-results-distilling-helps-skinnet-kept-9-dec-2026)
+- [21. Idea A: the patient teacher (9 Dec 2026)](#21-idea-a-the-patient-teacher-9-dec-2026)
 
 ## Sections 1 to 18: the teacher's rules
 
@@ -122,3 +123,16 @@ Both models trained as section 19 planned (7 to 9 Dec; the user paused `skinnet`
 The scored prediction averages three seeds and four flips, twelve passes: about 100 ms a photo on the CPU for `skinnet`, 3.9 s for DermFM.
 
 **Decision (user, 9 Dec):** "Yeah do it": `skinnet` is the kept base model. Its weights, configs, seed average and score table are copied to `checkpoints/skinnet/` (local). The control stays in `runs/` for comparison and never becomes a checkpoint. The user also asked for better results: the next ideas are planned in their own section before any runs.
+
+## 21. Idea A: the patient teacher (9 Dec 2026)
+
+**Asked for by the user (9 Dec):** "I want better results too". Offered four ideas (the patient teacher; a wider SkinNet; Derm1M's unlabelled photos labelled by the teacher; a small network pretrained on ImageNet), the user chose the patient teacher. Written before training.
+
+**What changes from `skinnet`** (`configs/skinnet-idea-a.yaml`; everything else as section 19):
+- **Mixup on every batch, scored by the teacher.** Two photos of the batch are blended with a weight drawn uniformly between 0 and 1; the teacher scores the blend and the student learns the teacher's answer on it, and the blended labels (still with label smoothing 0.1). Beyer et al. call this "function matching": the blends show the student far more images between the training photos than the photos themselves, which is where a student most often disagrees with its teacher.
+- **150 epochs instead of 60** (warm-up 3, cosine). Beyer et al. find a distilled student keeps improving for hundreds of epochs, and that mixup only pays off on a long schedule.
+- **One teacher seed: DermFM's seed 1** (its validation AUC 0.957; seeds 0 and 2: 0.955 and 0.957), in place of the three averaged. Three seeds cost about 4.6 minutes an epoch, which would make 150 epochs 13 hours a seed; one costs about a third.
+
+These are three changes at once: the idea is the recipe as a whole, not each part.
+
+**How it is judged:** seed 0 first, as a first look (about 6 hours; no verdict, no test sets). Its `val`, `midas_val` and `ddi_val` are compared with `skinnet`'s three seeds and the result reported to the user, who decides whether seeds 1 and 2 run. With all three seeds, step 1 under the `unseen` rule against `skinnet` (sections 8 and 11 of DermFM's), then step 2 on the test sets once if it passes.
