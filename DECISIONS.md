@@ -6,6 +6,7 @@ The rules this project runs by. The code enforces them. New decisions are added 
 
 - [Sections 1 to 18: the teacher's rules](#sections-1-to-18-the-teachers-rules)
 - [19. A fresh start: SkinNet distilled from DermFM (7 Dec 2026)](#19-a-fresh-start-skinnet-distilled-from-dermfm-7-dec-2026)
+- [20. Results: distilling helps; `skinnet` kept (9 Dec 2026)](#20-results-distilling-helps-skinnet-kept-9-dec-2026)
 
 ## Sections 1 to 18: the teacher's rules
 
@@ -76,3 +77,48 @@ Written before training. The plan was first written in DermFM's repository (its 
 3. `skinnet` seeds 1 and 2 (about 11 hours), then both models scored on the test sets.
 
 **For later, each planned here first if the first result is good:** a longer schedule (Beyer et al. find distillation keeps improving for hundreds of epochs); mixup with the teacher scoring the mixed image; Derm1M's unlabelled photos labelled by the teacher alone, leaving out every photo in a Derm1M validation or test part.
+
+## 20. Results: distilling helps; `skinnet` kept (9 Dec 2026)
+
+Both models trained as section 19 planned (7 to 9 Dec; the user paused `skinnet` seed 0 after epoch 9 on 8 Dec and it resumed from its saved state). `skinnet` seed 0 was not below all three controls on both `midas_val` and `ddi_val`, so seeds 1 and 2 ran; the user said "go" before they started.
+
+**Validation, each seed's best epoch:**
+
+| | `skinnet` (distilled) | `skinnet-noteacher` (control) |
+| --- | --- | --- |
+| `val` + `milk10k_val` (selection) | 0.866 / 0.856 / 0.863 | 0.847 / 0.846 / 0.843 |
+| `midas_val` | 0.737 / 0.752 / 0.731 | 0.739 / 0.727 / 0.703 |
+| `ddi_val` | 0.697 / 0.704 / 0.692 | 0.704 / 0.719 / 0.709 |
+
+**Tests, scored once each** (three seeds averaged; AUC; difference with its paired 95% interval, `python -m skincancer.compare --a skinnet-noteacher --b skinnet`). DermFM's own scores (its section 17) for the gap.
+
+| Test set | DermFM | `skinnet` | `skinnet-noteacher` | Difference [95%] |
+| --- | --- | --- | --- | --- |
+| `test` | 0.991 | 0.898 | 0.888 | +0.009 [0.005, 0.014] |
+| `milk10k_test` | 0.898 | 0.836 | 0.819 | +0.017 [0.008, 0.026] |
+| `ext_asan` | 0.940 | 0.794 | 0.774 | +0.020 [0.017, 0.023] |
+| `ext_mcrsl` | 0.899 | 0.808 | 0.773 | +0.035 [0.010, 0.064] |
+| `ext_derm7pt` | 0.864 | 0.742 | 0.723 | +0.019 [0.006, 0.032] |
+| `ext_isic2019` | 0.929 | 0.681 | 0.646 | +0.035 [0.030, 0.041] |
+| `ext_hiba` | 0.953 | 0.846 | 0.828 | +0.018 [-0.000, 0.036] |
+| `ext_mednode` | 0.930 | 0.815 | 0.799 | +0.015 [-0.012, 0.043] |
+| `dermacon_test` | 0.888 | 0.833 | 0.825 | +0.008 [-0.020, 0.037] |
+| `midas_test` | 0.835 | 0.745 | 0.741 | +0.005 [-0.021, 0.028] |
+| `derm1m_test` | 0.810 | 0.643 | 0.641 | +0.002 [-0.016, 0.021] |
+| `ddi_hold` | 0.771 | 0.686 | 0.686 | +0.000 [-0.024, 0.025] |
+
+- Better on six sets, worse on none. The gains are largest on unseen sources (ISIC 2019, MCR-SL).
+- On ISIC 2019 without the 2,138 photos DermFM-Zero saw in pretraining: +0.037 [0.030, 0.045] (2,857 photos), so the gain is not the teacher's memory.
+- No gain on dark skin (`ddi_hold`) or MIDAS.
+- The gap to DermFM stays large: 0.09 on `test`, 0.25 on ISIC 2019. Missed cancers on `test` at the threshold: DermFM 6.8 %, `skinnet` 19.2 %, control 21.2 %.
+
+**Size and speed** (one seed, one view, 224 px, this laptop: RTX 4060 Laptop GPU, half precision on the GPU):
+
+| | Parameters | Size (fp32) | CPU, 1 photo | GPU, 1 photo | GPU, batch 32 |
+| --- | --- | --- | --- | --- | --- |
+| `skinnet` | 2.80 M | 11 MB | 8.2 ms | 3.3 ms | 0.18 ms |
+| DermFM | 303 M | 1,213 MB | 324 ms | 17.8 ms | 6.5 ms |
+
+The scored prediction averages three seeds and four flips, twelve passes: about 100 ms a photo on the CPU for `skinnet`, 3.9 s for DermFM.
+
+**Decision (user, 9 Dec):** "Yeah do it": `skinnet` is the kept base model. Its weights, configs, seed average and score table are copied to `checkpoints/skinnet/` (local). The control stays in `runs/` for comparison and never becomes a checkpoint. The user also asked for better results: the next ideas are planned in their own section before any runs.

@@ -2,7 +2,7 @@
 
 A small skin cancer detector: does this skin photo show a cancer? Our own convolutional network (2.8 million parameters), trained from random weights and distilled from DermFM, a fine-tuned dermatology foundation model about 100 times larger (skittlegit/DermFM).
 
-**Status (7 Dec 2026):** a fresh start. Training has begun; no results yet. The plan is [DECISIONS.md](DECISIONS.md), section 19.
+**Status (9 Dec 2026):** `skinnet`, distilled from DermFM, is the kept base model. It beats the same network trained without the teacher on six of twelve test sets and loses on none (AUC 0.898 on the main test set, DermFM 0.991), at 2.8 million parameters and 8 ms a photo on a laptop CPU. Plan and results: [DECISIONS.md](DECISIONS.md), sections 19 and 20.
 
 ## The models
 
