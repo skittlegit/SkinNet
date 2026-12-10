@@ -112,7 +112,7 @@ Both models trained as section 19 planned (7 to 9 Dec; the user paused `skinnet`
 - Better on six sets, worse on none. The gains are largest on unseen sources (ISIC 2019, MCR-SL).
 - On ISIC 2019 without the 2,138 photos DermFM-Zero saw in pretraining: +0.037 [0.030, 0.045] (2,857 photos), so the gain is not the teacher's memory.
 - No gain on dark skin (`ddi_hold`) or MIDAS.
-- The gap to DermFM stays large: 0.09 on `test`, 0.25 on ISIC 2019. Missed cancers on `test` at the threshold: DermFM 6.8 %, `skinnet` 19.2 %, control 21.2 %.
+- The gap to DermFM stays large: 0.09 on `test`, 0.25 on ISIC 2019. On `test` at the section 15 threshold: missed cancers DermFM 3.8 %, `skinnet` 6.9 %, control 6.3 %; false alarms 5.2 %, 41.6 %, 47.4 %.
 
 **Size and speed** (one seed, one view, 224 px, this laptop: RTX 4060 Laptop GPU, half precision on the GPU):
 
@@ -164,6 +164,8 @@ Seed 0 ran 9 Dec as a first look (validation 0.893, `midas_val` 0.801, `ddi_val`
 
 - Better on the main test set, Asan (12,144 photos) and MILK10k; worse on derm7pt and on the ISIC 2019 photos the teacher's pretraining never saw. No difference on MIDAS and DDI, which decided step 1 on validation.
 - ISIC 2019's gain over all its photos comes from the 2,138 that DermFM-Zero saw in pretraining: matching the teacher more closely also copies what the teacher memorised. Only the unseen photos count.
-- On `test` at the threshold: missed cancers 18.6 % (`skinnet` 19.2 %), false alarms 11.9 % (16.2 %).
+- On `test` at the section 15 threshold: missed cancers 7.5 % (`skinnet` 6.9 %), false alarms 27.2 % (41.6 %; DermFM 5.2 %).
+- What derm7pt and ISIC 2019 share is melanoma against moles: derm7pt's photos here are its clinical ones, not its dermoscopic ones, and ISIC 2019 is dermoscopy. Melanomas are about 5 % of SkinNet's training photos (857).
+- Correction, 10 Dec: the missed-cancer and false-alarm rates first written in sections 20 and 22 were at P(cancer) 0.5, not at the section 15 threshold; corrected above.
 
 **Decision (user, 10 Dec):** "yeah adopt it", on the recommendation to keep it for the gains on the main set and Asan and to record the two losses. Idea A is checkpoint 1, `skinnet-c1` (`scripts/adopt_checkpoint.py`: config, runs, results and ledger renamed; weights copied to `checkpoints/skinnet-c1/`). It is the reference for later ideas (`scripts/run_idea.sh`, `scripts/step2.sh`). The losses on derm7pt and unseen ISIC 2019 photos are the next target.
