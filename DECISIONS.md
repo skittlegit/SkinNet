@@ -8,6 +8,7 @@ The rules this project runs by. The code enforces them. New decisions are added 
 - [19. A fresh start: SkinNet distilled from DermFM (7 Dec 2026)](#19-a-fresh-start-skinnet-distilled-from-dermfm-7-dec-2026)
 - [20. Results: distilling helps; `skinnet` kept (9 Dec 2026)](#20-results-distilling-helps-skinnet-kept-9-dec-2026)
 - [21. Idea A: the patient teacher (9 Dec 2026)](#21-idea-a-the-patient-teacher-9-dec-2026)
+- [22. Idea A's result: kept as checkpoint 1 (10 Dec 2026)](#22-idea-as-result-kept-as-checkpoint-1-10-dec-2026)
 
 ## Sections 1 to 18: the teacher's rules
 
@@ -136,3 +137,33 @@ The scored prediction averages three seeds and four flips, twelve passes: about 
 These are three changes at once: the idea is the recipe as a whole, not each part.
 
 **How it is judged:** seed 0 first, as a first look (about 6 hours; no verdict, no test sets). Its `val`, `midas_val` and `ddi_val` are compared with `skinnet`'s three seeds and the result reported to the user, who decides whether seeds 1 and 2 run. With all three seeds, step 1 under the `unseen` rule against `skinnet` (sections 8 and 11 of DermFM's), then step 2 on the test sets once if it passes.
+
+## 22. Idea A's result: kept as checkpoint 1 (10 Dec 2026)
+
+Seed 0 ran 9 Dec as a first look (validation 0.893, `midas_val` 0.801, `ddi_val` 0.702, against `skinnet`'s seeds 0.856 to 0.866, 0.731 to 0.752 and 0.692 to 0.704); the user said "yeah do it" and seeds 1 and 2 ran (9 to 10 Dec, about 140 s an epoch, 5.8 hours a seed). Best epochs: 146, 139, 139.
+
+**Step 1** (`unseen` rule, against `skinnet`, three seeds averaged each): **passed**. `midas_val` +0.051 [0.000, 0.112], `ddi_val` +0.021 [-0.035, 0.076]; also `val` +0.027 [0.019, 0.035], `milk10k_val` +0.023 [0.010, 0.037], `derm1m_val` +0.028 [-0.014, 0.069].
+
+**Step 2,** every test set once (AUC; paired difference against `skinnet` with its 95% interval):
+
+| Test set | DermFM | `skinnet` | Idea A | Difference [95%] |
+| --- | --- | --- | --- | --- |
+| `test` | 0.991 | 0.898 | 0.927 | +0.029 [0.021, 0.038] |
+| `ext_asan` | 0.940 | 0.794 | 0.838 | +0.045 [0.040, 0.049] |
+| `milk10k_test` | 0.898 | 0.836 | 0.855 | +0.018 [0.004, 0.033] |
+| `ext_derm7pt` | 0.864 | 0.742 | 0.697 | **-0.044 [-0.069, -0.020]** |
+| `ext_isic2019`, photos DermFM-Zero never saw (2,857) | 0.930 | 0.717 | 0.702 | **-0.015 [-0.028, -0.002]** |
+| `ext_isic2019`, all (4,995) | 0.929 | 0.681 | 0.695 | +0.014 [0.005, 0.023] |
+| `ext_mednode` | 0.930 | 0.815 | 0.863 | +0.048 [-0.006, 0.105] |
+| `ext_mcrsl` | 0.899 | 0.808 | 0.835 | +0.028 [-0.043, 0.089] |
+| `ext_hiba` (all 279 seen by DermFM-Zero) | 0.953 | 0.846 | 0.852 | +0.006 [-0.023, 0.039] |
+| `midas_test` | 0.835 | 0.745 | 0.753 | +0.008 [-0.042, 0.056] |
+| `ddi_hold` | 0.771 | 0.686 | 0.681 | -0.006 [-0.053, 0.042] |
+| `dermacon_test` | 0.888 | 0.833 | 0.840 | +0.007 [-0.045, 0.057] |
+| `derm1m_test` | 0.810 | 0.643 | 0.631 | -0.013 [-0.050, 0.027] |
+
+- Better on the main test set, Asan (12,144 photos) and MILK10k; worse on derm7pt and on the ISIC 2019 photos the teacher's pretraining never saw. No difference on MIDAS and DDI, which decided step 1 on validation.
+- ISIC 2019's gain over all its photos comes from the 2,138 that DermFM-Zero saw in pretraining: matching the teacher more closely also copies what the teacher memorised. Only the unseen photos count.
+- On `test` at the threshold: missed cancers 18.6 % (`skinnet` 19.2 %), false alarms 11.9 % (16.2 %).
+
+**Decision (user, 10 Dec):** "yeah adopt it", on the recommendation to keep it for the gains on the main set and Asan and to record the two losses. Idea A is checkpoint 1, `skinnet-c1` (`scripts/adopt_checkpoint.py`: config, runs, results and ledger renamed; weights copied to `checkpoints/skinnet-c1/`). It is the reference for later ideas (`scripts/run_idea.sh`, `scripts/step2.sh`). The losses on derm7pt and unseen ISIC 2019 photos are the next target.

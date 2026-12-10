@@ -2,7 +2,7 @@
 
 A small skin cancer detector: does this skin photo show a cancer? Our own convolutional network (2.8 million parameters), trained from random weights and distilled from DermFM, a fine-tuned dermatology foundation model about 100 times larger (skittlegit/DermFM).
 
-**Status (9 Dec 2026):** `skinnet`, distilled from DermFM, is the kept base model. It beats the same network trained without the teacher on six of twelve test sets and loses on none (AUC 0.898 on the main test set, DermFM 0.991), at 2.8 million parameters and 8 ms a photo on a laptop CPU. Plan and results: [DECISIONS.md](DECISIONS.md), sections 19 and 20.
+**Status (10 Dec 2026):** checkpoint 1, `skinnet-c1` (the patient teacher: mixup scored by DermFM, 150 epochs), is the kept model. AUC 0.927 on the main test set (DermFM 0.991, the first `skinnet` 0.898), at 2.8 million parameters and 8 ms a photo on a laptop CPU; better than `skinnet` on the main set, Asan and MILK10k, worse on derm7pt and unseen ISIC 2019 photos. Plan and results: [DECISIONS.md](DECISIONS.md), sections 19 to 22.
 
 ## The models
 
@@ -10,6 +10,7 @@ A small skin cancer detector: does this skin photo show a cancer? Our own convol
 | --- | --- |
 | `skinnet` | The base model: SkinNet taught by DermFM's three seeds on DermFM's data and 60 / 20 / 20 splits. |
 | `skinnet-noteacher` | The control: the same without the teacher. Shows what distilling gained. |
+| `skinnet-c1` | Checkpoint 1, the kept model: `skinnet` with mixup scored by the teacher, 150 epochs, DermFM's seed 1 as teacher (section 22). |
 
 Later ideas are `skinnet-idea-<letter>`, kept ones `skinnet-c<n>`.
 

@@ -1,8 +1,9 @@
-# Idea A (DECISIONS.md, section 21): the patient teacher, Beyer et al.'s "function matching".
+# Checkpoint 1 (DECISIONS.md, section 22): was idea A, the patient teacher.
+# Was: Idea A (DECISIONS.md, section 21): the patient teacher, Beyer et al.'s "function matching".
 # Mixup on every batch, with the teacher scoring the mixed image; 150 epochs instead of 60.
 # The teacher is DermFM's seed 1 alone (its best on val, 0.957) so that the longer schedule fits.
 extends: skinnet.yaml
-name: skinnet-idea-a
+name: skinnet-c1
 
 train:
   epochs: 150

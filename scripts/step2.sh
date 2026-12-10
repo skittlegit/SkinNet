@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 PY=${PY:-.venv/Scripts/python}
 export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
 EXP=${1:?usage: step2.sh <idea> [reference]}
-REF=${2:-skinnet}
+REF=${2:-skinnet-c1}
 RUN=runs/$EXP; RREF=runs/$REF   # skincancer/paths.py
 EXTRA=${EXTRA:-}
 log() { echo "[$(date +%H:%M)] $*" >> runs/queue.log; }
