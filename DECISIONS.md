@@ -30,10 +30,10 @@ The ones that matter most here:
 - the names: `skinnet`, with the numbers restarted; the model trained without the teacher kept as a control;
 - this repository, not DermFM's, as its home; the old series kept in backups and in git.
 
-Written before training. The plan was first written in DermFM's repository (its section 19, commit de9f83e) and moved here the same day, before any model trained with the teacher.
+Written before training. The plan was first written in DermFM's repository (its section 19) and moved here the same day, before any model trained with the teacher.
 
 **The old SkinNet series** (12 to 26 Nov 2026: `skinnet` and checkpoints `skinnet-c1` to `skinnet-c5`, trained on labels alone on its own splits):
-- git tag `old-skinnet-final` (commit 200141d) holds the repository exactly as it was;
+- git tag `old-skinnet-final` (commit 3d610e1) holds the repository exactly as it was;
 - its record is copied to [docs/old-skinnet/](docs/old-skinnet/) (`DECISIONS.md`, sections 1 to 39, and its docs);
 - its weights, runs, results, data tables and a bundle of the full git history are in `backups/skinnet-before-distillation-2026-12-07/` beside the repositories (with a README).
 - It is not scored here: its training photos include some of DermFM's test photos.

@@ -51,7 +51,7 @@ File and folder names in a section are as they were when it was written. The lay
 The project was restarted on 12 Nov 2026. The classifier is now one convolutional network of our own (SkinNet), trained from random weights. Nothing in it is pretrained and no layer is frozen.
 
 - Everything from before the restart was removed from the working tree: the pretrained-backbone fine-tuning runs, image-processing ablation, Indian-prior loss, texture fusion, Deep CORAL, Derm Foundation heads, model ensembles, the "not a tumour" gates, and their results, figures and write-ups.
-- That work is kept in git under the tag `pre-fresh-start` (`git checkout pre-fresh-start`). Its local run folders, results and figures were moved to `archive/pre-fresh-start/`, which git ignores.
+- That work is no longer in this repository's history (removed on 24 Dec 2026); a copy of its history is kept in the local backups folder. Its local run folders, results and figures were moved to `archive/pre-fresh-start/`, which git ignores.
 - The label map and the near-duplicate groups are the same files as before. The labels became cancer / not cancer and the train / validation / test splits were rebuilt the same day (sections 2 and 3). The three outside datasets used for testing (DDI, MIDAS, DermaCon-IN) hold the same images and the same cancer labels as before.
 - The ledger of test-set looks starts empty. The test sets themselves are not new: the earlier experiments were scored on them, and those scores were seen. No choice in this file was made from them.
 
@@ -769,7 +769,7 @@ Against the ImageNet ResNet-18 at learning rate 1e-4 (section 19):
 | DDI | AUC | 0.650 | 0.686 | +0.036 [−0.010, +0.081] | no |
 | DermaCon-IN (65 photos) | AUC | 0.818 | 0.850 | +0.032 [−0.123, +0.181] | no |
 
-- `panderm-c1` (named `panderm-c` until 20 Nov, section 15) is PanDerm checkpoint 1. Its weights are copied to `checkpoints/panderm-c1/` (local, git-ignored; 3.4 GB; licence as section 23) and the code is tagged `panderm-checkpoint-1`. Later PanDerm ideas are judged against it. The from-scratch track stays at checkpoint 3.
+- `panderm-c1` (named `panderm-c` until 20 Nov, section 15) is PanDerm checkpoint 1. Its weights are copied to `checkpoints/panderm-c1/` (local, git-ignored; 3.4 GB; licence as section 23). Later PanDerm ideas are judged against it. The from-scratch track stays at checkpoint 3.
 
 **Idea PE: stochastic depth (17 Nov 2026).** Written before the run. Every PanDerm seed peaks at epoch 6, three epochs into full training, and gets worse after: the network fits the training images quickly. PanDerm's own fine-tuning script (its repository, `classification/script/finetune_train.sh`) regularises with drop path 0.2, mixup and cutmix; ours uses none of them. PE adds only drop path 0.2 (`model.drop_path`; each block skipped at random in training, at a rate rising linearly to 0.2 at the last block), to PanDerm checkpoint 1's recipe, everything else the same (`configs/panderm-idea-e.yaml`). Mixup and cutmix are left for later: they change the loss, and one change at a time. Judged by section 24's rule against `panderm-c1`. Expectation: a later, higher peak at home; outside, a small gain if the early peak was overfitting to our training sources.
 
@@ -958,7 +958,7 @@ Step 1 fails on `val` alone (a little lower, not supported). Scored once on the 
 
 - **On the PanDerm track this overrides the rule above.** PH is below PG on `ddi_hold` by a supported amount (−0.052), so the rule kept the half in training. The user chose the DDI validation set over the extra 164 photos, so that every later idea on both tracks can be checked on DDI before a test set is looked at.
 - **Neither model meets the written rules for a checkpoint.** Neither passed step 1, and neither is higher on every test set (section 19). Both are level on `test` and `midas_test` (no difference supported) and higher on `ddi_hold` by a supported amount. They are checkpoints by the user's decision, as checkpoint 3 was by the team's.
-- **Renamed.** Configs, runs, results and ledger rows: `skinnet-idea-u` → `skinnet-c4`, `panderm-idea-h` → `panderm-c2`. The logs inside the run folders keep the old names. Weights are copied to `checkpoints/skinnet-c4/` and `checkpoints/panderm-c2/`. Git tags: `checkpoint-4` and `panderm-checkpoint-2`.
+- **Renamed.** Configs, runs, results and ledger rows: `skinnet-idea-u` → `skinnet-c4`, `panderm-idea-h` → `panderm-c2`. The logs inside the run folders keep the old names. Weights are copied to `checkpoints/skinnet-c4/` and `checkpoints/panderm-c2/`. Git tag: `checkpoint-4`.
 - **T and PG are kept** (configs, runs, weights) and marked not adopted (user, 22 Nov). *Changed later the same day, below.*
 - **From now on, on both tracks:**
   - Training uses `ddi_train` (164 images).
@@ -989,7 +989,7 @@ Step 1 fails on `val` alone (a little lower, not supported). Scored once on the 
   | DDI in training | 164 (`ddi_train`) | 328 (`ddi_train` + `ddi_val`) |
   | Used for | New ideas are compared with it, `ddi_val` in step 1 | The figures reported as each track's best for now |
 
-- **The names stay** (`skinnet-idea-t`, `panderm-idea-g`) so the ledger and logs still match. Weights are copied to `checkpoints/skinnet-idea-t/` and `checkpoints/panderm-idea-g/`. Git tags: `checkpoint-4-all-ddi` and `panderm-checkpoint-2-all-ddi`.
+- **The names stay** (`skinnet-idea-t`, `panderm-idea-g`) so the ledger and logs still match. Weights are copied to `checkpoints/skinnet-idea-t/` and `checkpoints/panderm-idea-g/`. Git tag: `checkpoint-4-all-ddi`.
 - **What it matters for.** PG is ahead of PanDerm checkpoint 2 on `ddi_hold` by a supported amount (0.785 against 0.733), most of it on skin types V–VI (0.726 against 0.595). T and checkpoint 4 are level (0.684 against 0.670, not supported).
 - **A caution to report with them.** `ddi_hold` was used once to choose between the two designs (above), so T's and PG's `ddi_hold` scores are a little optimistic. Neither can be checked on `ddi_val`, which they trained on. Their recipes are unchanged from checkpoints that were.
 - **When the recipe changes,** a new checkpoint gets its own all-DDI version the same way: its config with `ddi_val` added to `data.train_splits`. That retrain needs the user's approval like any training.
@@ -1086,7 +1086,7 @@ Step 1 fails on `val` alone (a little lower, not supported). Scored once on the 
 - **Shared, unchanged:** `configs/data.yaml`, this file, the data pipeline, training, scoring and metrics. Every config resolves to exactly the settings it had before the move (checked config by config).
 - **Run, result and weight folders split too (user, 23 Nov):** `runs/skinnet/<name>/`, `runs/panderm/<name>/`, and the same under `results/` and `checkpoints/` (all local, not in git). The track is read from the model's name (`src/skincancer/tracks.py`: `panderm…` is PanDerm, every other name SkinNet), so commands still take just the name. `checkpoints/checkpoint-1` to `-4` were renamed `skinnet-c1` to `-c4`, one name per model. The ledger's run paths were rewritten to the new folders, every row kept; it still refuses a second look at a test set (checked on `panderm-c2` and MCR-SL).
 - **Removed (user, 22 Nov):** the ResNet-18 reference of idea P: its three configs, its trained runs, the `resnet18` option in the code and its test. Its written results stay in the SkinNet ideas and results. On 23 Nov the user had the rest deleted as well: its score tables (`results/ref-resnet18-*`) and the downloaded ImageNet weights. Its 48 ledger rows stay, under their old paths, as the record that those models looked at the test sets.
-- **Cleanup (user, 23 Nov):** idea L's self-supervised pretraining (`src/skincancer/pretrain.py`, its three tests and the `model.init` option; discarded 14 Nov, no config used it) removed from the code; the last commit with it is `d44556c`. Deleted locally: the old TensorFlow environment `.venv-tf`, `data/features` (pre-restart Derm Foundation and texture features) and `data/pilot`, none read by the code; the unused `features_dir` setting; finished job scripts and logs. `archive/` (pre-restart outputs, not in git) is kept for now. Everything before this change is at git tag `pre-restructure`.
+- **Cleanup (user, 23 Nov):** idea L's self-supervised pretraining (`src/skincancer/pretrain.py`, its three tests and the `model.init` option; discarded 14 Nov, no config used it) removed from the code; the last commit with it is `7083395`. Deleted locally: the old TensorFlow environment `.venv-tf`, `data/features` (pre-restart Derm Foundation and texture features) and `data/pilot`, none read by the code; the unused `features_dir` setting; finished job scripts and logs. `archive/` (pre-restart outputs, not in git) is kept for now. Everything before this change is at git tag `pre-restructure`.
 
 **MCR-SL, the sixth outside set (23 Nov; `ext_mcrsl`, scored once).** Norway, clinical photos of 22 histopathology-confirmed cancers (80 photos) and 179 benign lesions (583 photos) from 59 people; 20 cancers diagnosed by a dermatologist alone, actinic keratoses and unknown diagnoses are left out, and 4 photos that near-duplicate training images are excluded. Added with `python -m skincancer.data.external --add mcrsl`, which leaves the other five sets' rows exactly as they were scored (checked).
 
@@ -1331,7 +1331,7 @@ At the 90%-sensitivity threshold (fixed on `val`, seed average):
 
 **What goes where:**
 - **`skittlegit/SkinNet`** (the old `skittlegit/skincancer`, renamed; GitHub redirects the old address).
-  - It keeps every commit and tag. The PanDerm-only files are removed in an ordinary commit, so nothing in its history is rewritten.
+  - It keeps every commit and tag. The PanDerm-only files are removed in an ordinary commit, so nothing in its history is rewritten. (On 24 Dec 2026 the history from before the 12 Nov restart was removed, with the tags `pre-fresh-start` and `data-v1`; so were the commits and tags that were only about PanDerm.)
   - The removed files: `configs/panderm/`, `docs/panderm/`, PanDerm's network (`models/panderm.py`) and its tests.
 - **`skittlegit/PanDerm`** (new, private). It holds the same history with SkinNet's folders filtered out (`configs/skinnet/`, `docs/skinnet/`, `results/skinnet/`; `git filter-repo`).
   - SkinNet's checkpoint tags are dropped. PanDerm's and the shared tags (`pre-fresh-start`, `pre-restructure`, `data-v1`) stay.
